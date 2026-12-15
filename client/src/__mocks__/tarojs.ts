@@ -112,6 +112,7 @@ const Taro = {
     off: jest.fn(),
     trigger: jest.fn(),
   },
+  getTabBar: jest.fn(),
   getCurrentInstance: jest.fn(() => ({
     router: { params: {} },
     page: {},

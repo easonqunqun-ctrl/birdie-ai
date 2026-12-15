@@ -13,9 +13,9 @@ type CustomTabBarInstance = {
 function getActiveCustomTabBar(): CustomTabBarInstance | null {
   if (process.env.TARO_ENV !== 'weapp') return null
   try {
-    const page = Taro.getCurrentInstance().page as unknown
+    const page = Taro.getCurrentInstance().page
     if (!page || typeof Taro.getTabBar !== 'function') return null
-    return (Taro.getTabBar(page) as CustomTabBarInstance | null) ?? null
+    return Taro.getTabBar<CustomTabBarInstance>(page) ?? null
   } catch {
     return null
   }

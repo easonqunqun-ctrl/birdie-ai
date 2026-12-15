@@ -1,9 +1,15 @@
 import type { MarketOffer, User } from '@/types/api'
 import { isPromoFreeActive } from '@/utils/promoFree'
 
+// 接口和旧版用户缓存可能使用历史策略名，统一在读取时归一化。
+function normalizePolicy(raw: unknown): MarketOffer['policy'] | null {
+  if (raw === 'welcome' || raw === 'intl_welcome') return 'welcome'
+  if (raw === 'standard' || raw === 'cn_free' || raw === 'intl_standard') return 'standard'
+  return null
+}
+
 export function isWelcomeOffer(user?: User | null): boolean {
-  const p = user?.market_offer?.policy
-  return p === 'welcome' || p === 'intl_welcome'
+  return normalizePolicy(user?.market_offer?.policy) === 'welcome'
 }
 
 /** 不推会员付费：仅公测促销窗 */
@@ -25,23 +31,12 @@ export function quotaBannerText(user?: User | null): string {
   return `本月剩余 ${user.quota.analysis_remaining} / ${user.quota.analysis_total} 次`
 }
 
-const POLICIES = new Set(['welcome', 'standard', 'cn_free', 'intl_welcome', 'intl_standard'])
-
 export function parseMarketOffer(raw: unknown): MarketOffer | null {
   if (!raw || typeof raw !== 'object') return null
   const o = raw as Record<string, unknown>
   if (o.market !== 'cn' && o.market !== 'intl') return null
-  if (typeof o.policy !== 'string' || !POLICIES.has(o.policy)) {
-    return null
-  }
-  const policy: MarketOffer['policy'] =
-    o.policy === 'intl_welcome' || o.policy === 'welcome'
-      ? 'welcome'
-      : o.policy === 'cn_free'
-        ? 'standard'
-        : o.policy === 'intl_standard'
-          ? 'standard'
-          : (o.policy as MarketOffer['policy'])
+  const policy = normalizePolicy(o.policy)
+  if (!policy) return null
   return {
     market: o.market,
     policy,

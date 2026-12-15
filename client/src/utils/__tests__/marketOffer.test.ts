@@ -75,4 +75,31 @@ describe('marketOffer', () => {
     })
     expect(parsed?.policy).toBe('welcome')
   })
+
+  it('读取未经过解析器的历史用户缓存时，仍然识别 intl_welcome', () => {
+    const cached = JSON.parse('{"market":"intl","policy":"intl_welcome","intl_welcome_remaining":0,"intl_welcome_total":100}')
+    const u = user({
+      market_offer: cached,
+      quota: {
+        analysis_remaining: 2,
+        analysis_total: 3,
+        analysis_reset_at: null,
+        chat_remaining_today: 5,
+        chat_total_today: 5,
+      },
+    })
+    expect(isWelcomeOffer(u)).toBe(true)
+    expect(quotaBannerText(u)).toBe('试用剩余 0 / 100 次')
+  })
+
+  it.each(['cn_free', 'intl_standard', 'standard'])('%s 归入标准配额', (policy) => {
+    expect(parseMarketOffer({ market: 'intl', policy })?.policy).toBe('standard')
+  })
+
+  it('忽略缺失、未知或类型错误的策略', () => {
+    expect(isWelcomeOffer(null)).toBe(false)
+    expect(isWelcomeOffer(user({}))).toBe(false)
+    expect(parseMarketOffer({ market: 'intl', policy: 'future' })).toBeNull()
+    expect(parseMarketOffer({ market: 'intl', policy: ['welcome'] })).toBeNull()
+  })
 })

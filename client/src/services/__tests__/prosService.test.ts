@@ -87,7 +87,19 @@ describe('prosService', () => {
     const sent = T.request.mock.calls[0][0]
     expect(sent.method).toBe('GET')
     expect(sent.url).toMatch(/\/analyses\/ana_abc\/pro-matches$/)
-    expect(sent.silent).toBe(true)
+  })
+
+  test('报告自动加载职业对比失败时静默返回错误，普通请求仍提示', async () => {
+    // silent 由请求封装消费，验证用户实际能看到的提示。
+    T.showToast.mockClear()
+    const rateLimited = { statusCode: 429, data: '' }
+    T.request.mockResolvedValueOnce(rateLimited)
+    await expect(prosService.matchForAnalysis('ana_abc')).rejects.toMatchObject({ status: 429 })
+    expect(T.showToast).not.toHaveBeenCalled()
+
+    T.request.mockResolvedValueOnce(rateLimited)
+    await expect(prosService.list()).rejects.toMatchObject({ status: 429 })
+    expect(T.showToast).toHaveBeenCalledTimes(1)
   })
 
   test('matchForAnalysis with limit and record=false → query string', async () => {

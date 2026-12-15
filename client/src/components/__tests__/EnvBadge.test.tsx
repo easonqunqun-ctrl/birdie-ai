@@ -24,6 +24,15 @@ describe('EnvBadge', () => {
     expect(screen.getByText('test')).toBeInTheDocument()
   })
 
+  test('小程序只显示页面角标，构建标识格式异常时只显示环境名', () => {
+    g.APP_ENV = 'staging'
+    g.BUILD_MARKER = 'unknown'
+    const { container, rerender } = render(<EnvBadge appRoot />)
+    expect(container.firstChild).toBeNull()
+    rerender(<EnvBadge />)
+    expect(screen.getByText('staging')).toBeInTheDocument()
+  })
+
   test('staging + BUILD_MARKER → 环境·hash', () => {
     g.APP_ENV = 'staging'
     g.BUILD_MARKER = 'staging@abc1234def+dirty built 2026-07-20 01:00 UTC'

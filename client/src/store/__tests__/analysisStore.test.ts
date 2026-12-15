@@ -7,7 +7,7 @@
  *  - recentCompleted 可独立 set/null，不与 current 联动
  */
 
-import { useAnalysisStore } from '@/store/analysisStore'
+import { useAnalysisStore, type PendingSwingSelection } from '@/store/analysisStore'
 import type {
   AnalysisListItem,
   AnalysisStatusResponse,
@@ -18,10 +18,33 @@ function reset() {
     currentAnalysisId: null,
     currentStatus: null,
     recentCompleted: null,
+    pendingSwingSelection: null,
   })
 }
 
 beforeEach(reset)
+
+test('选杆页读取候选与默认杆次，清空候选不影响正在分析的任务', () => {
+  const selection: PendingSwingSelection = {
+    uploadId: 'upload-1',
+    cameraAngle: 'down_the_line',
+    clubType: 'driver',
+    mode: 'full_swing',
+    duration: 8,
+    size: 1024,
+    swingCandidates: [
+      { start_frame: 0, end_frame: 90, start_time_sec: 0, end_time_sec: 3, is_practice: true, confidence: 0.8 },
+      { start_frame: 120, end_frame: 210, start_time_sec: 4, end_time_sec: 7, is_practice: false, confidence: 0.9 },
+    ],
+    defaultSelectedIndex: 1,
+  }
+  useAnalysisStore.getState().setCurrent('a1')
+  useAnalysisStore.getState().setPendingSwingSelection(selection)
+  expect(useAnalysisStore.getState().pendingSwingSelection).toEqual(selection)
+  useAnalysisStore.getState().clearPendingSwingSelection()
+  expect(useAnalysisStore.getState().pendingSwingSelection).toBeNull()
+  expect(useAnalysisStore.getState().currentAnalysisId).toBe('a1')
+})
 
 describe('useAnalysisStore.setCurrent', () => {
   test('设置 currentAnalysisId 并清空 status', () => {
