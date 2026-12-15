@@ -45,7 +45,7 @@ from dataclasses import dataclass
 from app import metrics
 from app.config import settings
 from app.pipeline.engine_warnings import EngineWarning
-from app.pipeline.preprocess_v2 import TARGET_FPS_V2, _ffprobe_extended
+from app.pipeline.preprocess_v2 import FPS_TOLERANCE, _ffprobe_extended, target_fps_for_probe
 
 __all__ = [
     "probe_video_warnings",
@@ -241,7 +241,7 @@ def probe_video_warnings(video_url: str) -> list[EngineWarning]:
     - ``decoded_hevc`` / ``decoded_vp9`` / ``decoded_h264``：codec_name
     - ``hdr_tonemapped``：color_transfer ∈ {smpte2084, arib-std-b67}
     - ``slowmo_detected`` + ``nominal_fps_used``：mov/mp4 tags 检出真实帧率
-    - ``fps_upsampled`` / ``fps_downsampled``：raw fps ≠ TARGET_FPS_V2
+    - ``fps_upsampled`` / ``fps_downsampled``：源帧率与目标帧率的差异超出容差
     - ``audio_kept`` / ``audio_dropped``：原视频是否含音轨
     - ``probe_failed``（W12-3）：ffprobe 失败时返回带 reason+attempts 的 warning，
       不再静默返回 ``[]``，让客户端"调试浮层"（W10 已落地）能直接看到原因
@@ -352,13 +352,14 @@ def probe_video_warnings(video_url: str) -> list[EngineWarning]:
             )
         )
 
-    if probe.fps_raw > 0 and abs(probe.fps_raw - TARGET_FPS_V2) > 0.5:
-        code = "fps_upsampled" if probe.fps_raw < TARGET_FPS_V2 else "fps_downsampled"
+    target_fps = target_fps_for_probe(probe)
+    if probe.fps_raw > 0 and abs(probe.fps_raw - target_fps) > FPS_TOLERANCE:
+        code = "fps_upsampled" if probe.fps_raw < target_fps else "fps_downsampled"
         warnings.append(
             EngineWarning(
                 code=code,
                 level="info",
-                detail=f"raw {probe.fps_raw:.1f}fps vs V2 target {TARGET_FPS_V2}fps",
+                detail=f"raw {probe.fps_raw:.1f}fps vs V2 target {target_fps}fps",
             )
         )
 

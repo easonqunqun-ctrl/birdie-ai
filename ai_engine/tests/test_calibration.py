@@ -133,6 +133,8 @@ def test_shipped_calibration_stub_has_no_regression() -> None:
         cid = str(clip["ecs_clip_id"])
         ground_truth[cid] = set(clip["expected_issues"])
         predicted[cid] = _predict_from_profile(str(clip["pose_profile"]))
+        assert not {"under_rotation", "steep_shoulder"} <= predicted[cid], cid
+        assert predicted[cid] == ground_truth[cid], cid
 
     stats = compute_detection_stats(predicted, ground_truth)
     findings = evaluate_f1_regression(stats, baseline_f1)

@@ -15,7 +15,6 @@ from app.pipeline.pose import (
     PoseResult,
 )
 from app.pipeline.pose_refine import (
-    BONE_LENGTH_DEVIATION_RATIO,
     apply_bone_length_visibility_penalty,
     refine_pose_keypoints,
     refine_pose_result,
@@ -49,6 +48,16 @@ def test_bone_length_penalty_downweights_spike_frame() -> None:
     vis_adj = apply_bone_length_visibility_penalty(pose.keypoints, pose.visibility)
     assert vis_adj[20, LANDMARK_LEFT_SHOULDER] < pose.visibility[20, LANDMARK_LEFT_SHOULDER]
     assert vis_adj[19, LANDMARK_LEFT_SHOULDER] == pose.visibility[19, LANDMARK_LEFT_SHOULDER]
+
+
+def test_high_fps_checks_short_and_full_interval_without_double_penalty():
+    pose = _flat_pose(fps=60)
+    # 0.10 → 0.084 → 0.07，每次变化小于 25%，跨 1/30 秒变化 30%。
+    pose.keypoints[10:13, LANDMARK_RIGHT_SHOULDER, 0] = [0.534, 0.52, 0.60]
+    adjusted = apply_bone_length_visibility_penalty(pose.keypoints, pose.visibility, fps=pose.fps)
+    for shoulder in (LANDMARK_LEFT_SHOULDER, LANDMARK_RIGHT_SHOULDER):
+        np.testing.assert_allclose(adjusted[10:13, shoulder], [0.9, 0.225, 0.225])
+    np.testing.assert_array_equal(adjusted[:, LANDMARK_LEFT_HIP], pose.visibility[:, LANDMARK_LEFT_HIP])
 
 
 def test_one_euro_smooths_wrist_jitter() -> None:

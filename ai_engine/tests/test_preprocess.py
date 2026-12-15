@@ -9,7 +9,9 @@
 from __future__ import annotations
 
 from pathlib import Path
+from unittest.mock import Mock
 
+import numpy as np
 import pytest
 
 from app.errors import PoorQualityError, PreprocessError
@@ -150,6 +152,64 @@ def test_enforce_quality_gates_delegates_to_shared_helper() -> None:
 # ============================================================
 # 第 2 层：合成视频质量门（需要 ffmpeg + opencv）
 # ============================================================
+
+
+def _scan_frames(monkeypatch: pytest.MonkeyPatch, frames: np.ndarray):
+    import cv2
+
+    from app.pipeline.preprocess import _scan_quality
+
+    cap = Mock()
+    cap.isOpened.return_value = True
+    cap.get.side_effect = {
+        cv2.CAP_PROP_FPS: 30, cv2.CAP_PROP_FRAME_COUNT: len(frames),
+        cv2.CAP_PROP_FRAME_WIDTH: frames.shape[2], cv2.CAP_PROP_FRAME_HEIGHT: frames.shape[1],
+    }.__getitem__
+    cap.read.side_effect = [(True, frame) for frame in frames] + [(False, None)]
+    monkeypatch.setattr(cv2, "VideoCapture", lambda path: cap)
+    return _scan_quality(Path("synthetic.mp4"))
+
+
+@needs_cv2
+@pytest.mark.parametrize(
+    ("scene", "expected"),
+    [("fixed", 20), ("none", 0), ("one_side", 0), ("unequal", 0), ("changed", 0), ("content", 0), ("dim", 0)],
+)
+def test_scan_quality_side_padding(monkeypatch: pytest.MonkeyPatch, scene: str, expected: int) -> None:
+    """只认全片固定的对称黑边，任意一帧出现有效内容都保留原画幅。"""
+    frames = np.zeros((60, 64, 100, 3), dtype=np.uint8)
+    frames[:, :, 20:80] = 180
+    if scene == "none":
+        frames[:] = 180
+    elif scene == "one_side":
+        frames[:, :, 80:] = 180
+    elif scene == "unequal":
+        frames[:, :, 80:90] = 180
+    elif scene == "changed":
+        frames[29, :, 20:26] = frames[29, :, 74:80] = 0
+    elif scene == "content":
+        frames[29, 16:24, 4:12] = 255
+    elif scene == "dim":
+        ramp = np.arange(1, 31, dtype=np.uint8)
+        frames[:, :, 20:80] = np.concatenate((ramp, ramp[::-1]))[:, None]
+
+    assert _scan_frames(monkeypatch, frames).side_padding == expected
+
+
+@needs_cv2
+@pytest.mark.parametrize(
+    "left,right,mirror",
+    [(74, 80, True), (78, 80, False), (0, 0, False), (1, 6, False)],
+    ids=["asymmetric", "near-symmetric", "static", "weak-motion"],
+)
+def test_scan_quality_motion_direction(monkeypatch: pytest.MonkeyPatch, left: int, right: int, mirror: bool) -> None:
+    """两块运动都偏左，方向由帧差能量的偏度决定。弱运动的全帧均方根仅为 √3.7。"""
+    frames = np.full((8, 64, 100, 3), 90, dtype=np.uint8)
+    frames[:, :, 5:15] = 20
+    frames[1::2, :, 5:15] += left
+    frames[1::2, :, 30:40] += right
+    assert _scan_frames(monkeypatch, frames).mirror_for_pose is mirror
+    assert _scan_frames(monkeypatch, frames[:, :, ::-1].copy()).mirror_for_pose is False
 
 
 @needs_ffmpeg

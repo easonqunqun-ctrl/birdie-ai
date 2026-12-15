@@ -14,6 +14,14 @@ describe('drillLibrary · W26 库对齐', () => {
     expect(aim.target_issue).toBe('putting_aim_off')
   })
 
+  it('肩髋时序建议只练节奏，不假定杆头路径', () => {
+    const drill = getDrillDetail('drill_half_swing')
+    expect(drill.description).toContain('启动顺序')
+    expect(drill.steps.join('')).toContain('肩髋')
+    expect([drill.description, ...drill.steps].join('')).not.toMatch(/内侧|由外到内/)
+    expect(getDrillDetail('drill_inside_path').name).toContain('路径')
+  })
+
   it('未知 drill_id 走兜底不抛错', () => {
     const fallback = getDrillDetail('drill_unknown_xyz')
     expect(fallback.name).toBe('drill_unknown_xyz')

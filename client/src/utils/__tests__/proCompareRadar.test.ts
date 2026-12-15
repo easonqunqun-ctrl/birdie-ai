@@ -19,7 +19,7 @@ const sampleReport: AnalysisReportResponse = {
   created_at: '2026-01-01T00:00:00Z',
   phase_scores: {
     setup: { score: 80, label: '准备', is_weakest: false },
-    takeaway: { score: 78, label: '上杆', is_weakest: false },
+    backswing: { score: 78, label: '上杆', is_weakest: false },
     top: { score: 82, label: '顶点', is_weakest: false },
     downswing: { score: 75, label: '下杆', is_weakest: true },
     impact: { score: 79, label: '击球', is_weakest: false },
@@ -52,6 +52,20 @@ describe('proCompareRadar', () => {
     expect(axes).toHaveLength(6)
     expect(axes[0].key).toBe('setup')
     expect(axes[3].is_weakest).toBe(true)
+  })
+
+  test('未测阶段不与职业镜头算分差，双雷达保留相同实测轴', () => {
+    const report = {
+      ...sampleReport,
+      phase_scores: {
+        ...sampleReport.phase_scores,
+        backswing: { score: 50, label: '上杆', is_weakest: false, is_measured: false },
+      },
+    }
+    const user = buildUserRadarAxes(report)
+    expect(user.map((axis) => axis.key)).toEqual(['setup', 'top', 'downswing', 'impact', 'follow_through'])
+    expect(buildProRadarAxes(sampleClip, user).map((axis) => axis.key)).toEqual(user.map((axis) => axis.key))
+    expect(buildProPhaseCompareRows(report, sampleClip)[1]).toMatchObject({ userScore: null, delta: null })
   })
 
   test('deriveProPhaseScores falls back to overall_score', () => {

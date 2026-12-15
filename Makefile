@@ -160,7 +160,7 @@ reset:
 # 仅跑与 `backend-pytest-smoke.yml` 一致的子集（需先 `make up`）。
 backend-test-smoke:
 	docker compose --env-file .env.local exec backend uv run pytest \
-	  tests/test_parallel_backlog_regressions.py tests/test_health.py tests/test_quota_unlimited.py \
+	  tests/test_swing_evidence_db.py tests/test_parallel_backlog_regressions.py tests/test_health.py tests/test_quota_unlimited.py \
 	  tests/test_training.py::test_add_to_plan_from_analysis_creates_plan \
 	  tests/test_training.py::test_add_to_plan_from_analysis_rejects_sample \
 	  tests/test_payments.py::test_expire_stale_pending_orders_closes_old_pending \
@@ -210,27 +210,33 @@ ai-engine-test:
 		bash tests/fixtures/generate_synthetic.sh && \
 		uv run pytest -v"
 
-# 在宿主机跑（用 uv 在 ai_engine/.venv 里跑；没装 mediapipe/ffmpeg 的测试会自动 skip）
+# Mac 与挂载源码的 Linux 容器使用独立 uv 环境，避免互相覆盖。
+AI_ENGINE_HOST_UV := uv
+ifeq ($(shell uname -s),Darwin)
+AI_ENGINE_HOST_UV := UV_PROJECT_ENVIRONMENT=.venv-macos uv
+endif
+
+# 在宿主机跑（没装 mediapipe/ffmpeg 的测试会自动 skip）
 ai-engine-test-local:
-	cd ai_engine && uv run pytest -v
+	cd ai_engine && $(AI_ENGINE_HOST_UV) run pytest -v
 
 # P2-M7-R1 · Phase A 旋转感知回归（CI 子集；全量仍走 ai-engine-test / ai-engine-pytest.yml）
 ai-engine-test-rotation:
-	cd ai_engine && uv run pytest tests/test_rotation_track.py tests/test_rotation_regression.py tests/test_rotation_regression_real.py tests/test_rotation_repeatability.py tests/test_preprocess_v2_timing_regression.py tests/test_rotation_regression_v1_path.py tests/test_rotation_issue_copy.py tests/test_nelly_dtl_scoring.py tests/test_diagnose.py tests/test_diagnose_v2_measurability.py tests/test_pose_refine.py tests/test_preprocess_router.py -v --tb=short
+	cd ai_engine && $(AI_ENGINE_HOST_UV) run pytest tests/test_rotation_track.py tests/test_rotation_regression.py tests/test_rotation_regression_real.py tests/test_rotation_repeatability.py tests/test_preprocess_v2_timing_regression.py tests/test_rotation_regression_v1_path.py tests/test_rotation_issue_copy.py tests/test_nelly_dtl_scoring.py tests/test_diagnose.py tests/test_diagnose_v2_measurability.py tests/test_pose_refine.py tests/test_preprocess_router.py -v --tb=short
 
 # W6-T5：优先跑容器内（不要求宿主机装 uv）；容器没起时 fallback 到宿主机 uv
 ai-engine-lint:
 	@if docker compose --env-file .env.local ps ai_engine --format json 2>/dev/null | grep -q '"State":"running"'; then \
 		docker compose --env-file .env.local exec -T ai_engine uv run ruff check app/ tests/; \
 	else \
-		cd ai_engine && uv run ruff check app/ tests/; \
+		cd ai_engine && $(AI_ENGINE_HOST_UV) run ruff check app/ tests/; \
 	fi
 
 ai-engine-synth-fixtures:
 	@bash ai_engine/tests/fixtures/generate_synthetic.sh
 
 ai-engine-ecs-regression:
-	cd ai_engine && uv run pytest tests/test_ecs_regression.py -v --tb=short
+	cd ai_engine && $(AI_ENGINE_HOST_UV) run pytest tests/test_ecs_regression.py -v --tb=short
 
 # W6-T5：真实引擎 smoke（直接 curl /analyze 跑 bouncing_box，验证不崩 + 错误码正确）。
 # 用于 CI 保护：任何让 pipeline 彻底跑不起来的改动都会在这里露馅。

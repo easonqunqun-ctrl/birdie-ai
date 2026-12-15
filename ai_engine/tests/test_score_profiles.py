@@ -66,11 +66,11 @@ def test_ideal_category_takes_priority_over_angle() -> None:
 
 def test_ideal_falls_back_to_angle_when_category_silent() -> None:
     """top_wrist_position 仅 dtl override、driver 未 override → 取 angle。"""
-    assert resolve_ideal("top_wrist_position", "down_the_line", "driver") == (0.15, 0.38)
+    assert resolve_ideal("top_wrist_position", "down_the_line", "driver") == (0.12, 0.42)
 
 
 def test_ideal_angle_only_when_no_category() -> None:
-    assert resolve_ideal("top_wrist_position", "down_the_line", None) == (0.15, 0.38)
+    assert resolve_ideal("top_wrist_position", "down_the_line", None) == (0.12, 0.42)
 
 
 def test_ideal_category_only_when_no_angle() -> None:

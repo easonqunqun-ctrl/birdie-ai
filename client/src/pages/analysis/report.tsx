@@ -55,7 +55,7 @@ import {
   SKELETON_POLL_INTERVAL_MS,
   SKELETON_POLL_MAX_TRIES,
 } from '@/utils/skeletonPendingPoll'
-import { groupIssuesByConfidence, ISSUE_SEVERITY_ORDER } from '@/utils/issueConfidenceGroup'
+import { groupIssuesByConfidence, visibleRecommendations } from '@/utils/issueConfidenceGroup'
 import { pickPrimaryFocusIssue } from '@/utils/primaryFocusIssue'
 import {
   markPromoValueCardShown,
@@ -63,7 +63,8 @@ import {
   shouldShowPromoValueCard,
 } from '@/utils/promoValueCard'
 import { linesForMeasurabilityNotice } from '@/utils/measurabilityNotice'
-import { resolveTrustTier } from '@/utils/trustLabel'
+import { reportConfidence, reportNeedsRetake, resolveTrustTier } from '@/utils/trustLabel'
+import { buildUserRadarAxes, phaseScoreValue } from '@/utils/phaseScores'
 import { track } from '@/utils/track'
 import { PHASE2_PROS_ENABLED_FLAG } from '@/constants/flags'
 import { prosService, type ProMatchItemRead } from '@/services/prosService'
@@ -71,7 +72,7 @@ import {
   coachAnnotationService,
   type CoachAnnotationClipRef,
 } from '@/services/coachAnnotationService'
-import RadarChart, { RadarAxis } from '@/components/RadarChart'
+import RadarChart from '@/components/RadarChart'
 import '@/components/RadarChart.scss'
 import ProClipReferenceCard from '@/components/ProClipReferenceCard'
 import '@/components/ProClipReferenceCard.scss'
@@ -88,7 +89,6 @@ import '@/pages/analysis/components/ChippingReport.scss'
 import './report.scss'
 
 const VIDEO_ID = 'report-video'
-const SEVERITY_SORT: Record<string, number> = ISSUE_SEVERITY_ORDER
 const SEVERITY_LABEL: Record<string, string> = {
   high: '严重',
   medium: '中等',
@@ -321,47 +321,22 @@ const ReportPage: FC = () => {
   }, [report, playbackMode])
 
   // ---------------- 派生数据 ----------------
-  const radarAxes: RadarAxis[] = useMemo(() => {
-    if (!report?.phase_scores) return []
-    return PHASE_ORDER.map((key) => {
-      const ps = report.phase_scores?.[key]
-      return {
-        key,
-        label: PHASE_LABEL[key],
-        score: ps?.score ?? 0,
-        is_weakest: ps?.is_weakest ?? false,
-      }
-    })
-  }, [report])
-
-  const sortedIssues = useMemo(() => {
-    if (!report) return []
-    return [...report.issues].sort(
-      (a, b) => (SEVERITY_SORT[a.severity] ?? 9) - (SEVERITY_SORT[b.severity] ?? 9),
-    )
-  }, [report])
-
-  /**
-   * P2-W10：按 W9 confidence_tier 分组——详 ``utils/issueConfidenceGroup``。
-   * 直接对 report.issues 分组，分组内部自带 severity 排序；不再用上面的 sortedIssues。
-   */
+  const isSample = analysisId === 'sample'
+  const radarAxes = useMemo(() => (report ? buildUserRadarAxes(report) : []), [report])
+  const confidence = reportConfidence(report)
+  const lowTrust = reportNeedsRetake(report)
   const { confident: confidentIssues, hidden: hiddenIssues } = useMemo(
     () => groupIssuesByConfidence(report?.issues),
     [report?.issues],
   )
 
-  /** PP-07：本周主攻 1 问题 */
-  const primaryFocus = useMemo(
-    () => pickPrimaryFocusIssue(confidentIssues),
-    [confidentIssues],
+  const primaryFocus = isSample || lowTrust ? null : pickPrimaryFocusIssue(confidentIssues)
+  const recommendations = useMemo(
+    () => visibleRecommendations(report, hiddenIssues, lowTrust),
+    [report, hiddenIssues, lowTrust],
   )
-
-  const primaryDrill = useMemo(() => {
-    if (!report?.recommendations?.length || !primaryFocus) return null
-    const linked = report.recommendations.find((r) => r.target_issue === primaryFocus.type)
-    const rec = linked ?? report.recommendations[0]
-    return getDrillDetail(rec.drill_id)
-  }, [report?.recommendations, primaryFocus])
+  const linkedDrill = recommendations.find((rec) => rec.target_issue === primaryFocus?.type)
+  const primaryDrill = linkedDrill ? getDrillDetail(linkedDrill.drill_id) : null
 
   const [showPromoValueCard, setShowPromoValueCard] = useState(false)
   const trackedAnalysisDoneRef = useRef<string | null>(null)
@@ -391,16 +366,9 @@ const ReportPage: FC = () => {
     }
   }, [report?.id, user?.promo_free?.active, analysisId, fromShare])
 
-  const emptyDiagnosisCopy = useMemo(() => {
-    const score = report?.overall_score
-    if (score != null && score < 65) {
-      return (
-        '综合分偏低，但未命中典型错误模式。请查看六维雷达里「最需改进」的阶段，' +
-        '并参考下方训练建议；也可展开「AI 不太确定」或问 AI 教练。'
-      )
-    }
-    return '🎉 这一杆没有明显问题，继续保持！'
-  }, [report?.overall_score])
+  const emptyDiagnosisCopy = lowTrust
+    ? '画面不足以判断动作细节。请固定手机，确保从准备到收杆全身都在画面中，再拍一次。'
+    : '本次未识别到明确问题。可以回看各阶段动作，再用相同机位复拍对比。'
 
   const qualityWarningLines = useMemo(
     () => linesForQualityWarnings(report?.quality_warnings),
@@ -413,7 +381,7 @@ const ReportPage: FC = () => {
   )
 
   const scoreLevel = report?.score_level ?? scoreLevelFromScore(report?.overall_score)
-  const levelMeta = scoreLevel ? SCORE_LEVEL_META[scoreLevel] : null
+  const levelMeta = !lowTrust && scoreLevel ? SCORE_LEVEL_META[scoreLevel] : null
   const isPuttingReport = (report?.analysis_mode || 'full_swing') === 'putting'
   const isChippingReport = (report?.analysis_mode || 'full_swing') === 'chipping'
 
@@ -540,9 +508,7 @@ const ReportPage: FC = () => {
   const buildShareTrustSuffix = (): string => {
     // publicReport（被分享人视角）不包含 engine_version/analysis_confidence，所以
     // 只在自己看自己的报告时才能贴；这正好是分享发起方的视角。
-    if (!report || report.engine_version !== 'v2') return ''
-    if (typeof report.analysis_confidence !== 'number') return ''
-    if (resolveTrustTier(report.analysis_confidence) !== 'high') return ''
+    if (confidence == null || resolveTrustTier(confidence) !== 'high') return ''
     return ' · AI 高可信'
   }
   useShareAppMessage(() => {
@@ -553,9 +519,9 @@ const ReportPage: FC = () => {
       ? CLUB_TYPE_LABEL[publicReport.club_type as keyof typeof CLUB_TYPE_LABEL] ?? '挥杆'
       : '挥杆'
     const suffix = buildShareTrustSuffix()
-    const title = score
+    const title = score && !lowTrust && !reportNeedsRetake(publicReport)
       ? `我的${clubLabel}挥杆打了 ${score} 分，你来挑战一下？${suffix}`
-      : `我用小鸟 AI 分析了挥杆，你来看看${suffix}`
+      : `我的领翼golf 挥杆分析报告${suffix}`
     return {
       title,
       path: `/pages/analysis/report?id=${analysisId}&from_share=1`,
@@ -575,7 +541,7 @@ const ReportPage: FC = () => {
         ? CLUB_TYPE_LABEL[publicReport.club_type as keyof typeof CLUB_TYPE_LABEL] ?? '挥杆'
         : '挥杆'
     const suffix = buildShareTrustSuffix()
-    const title = score
+    const title = score && !lowTrust && !reportNeedsRetake(publicReport)
       ? `我的${clubLabel}挥杆 ${score} 分 · 领翼golf${suffix}`
       : `领翼golf 挥杆 AI 分析报告${suffix}`
     return {
@@ -666,7 +632,8 @@ const ReportPage: FC = () => {
   if (!report && publicReport) {
     const pr = publicReport
     const prLevel = pr.score_level ?? scoreLevelFromScore(pr.overall_score)
-    const prMeta = prLevel ? SCORE_LEVEL_META[prLevel] : null
+    const prLowTrust = reportNeedsRetake(pr)
+    const prMeta = !prLowTrust && prLevel ? SCORE_LEVEL_META[prLevel] : null
     const clubText = CLUB_TYPE_LABEL[pr.club_type as keyof typeof CLUB_TYPE_LABEL] ?? pr.club_type
     const angleText = CAMERA_ANGLE_LABEL[pr.camera_angle as keyof typeof CAMERA_ANGLE_LABEL] ?? pr.camera_angle
     const publicQualityLines = linesForQualityWarnings(pr.quality_warnings)
@@ -692,8 +659,8 @@ const ReportPage: FC = () => {
         >
           <View className='report__score-left'>
             <Text className='report__score-emoji'>{prMeta?.emoji || '⛳️'}</Text>
-            <Text className='report__score-level'>{prMeta?.label || '完成分析'}</Text>
-            <Text className='report__score-caption'>{prMeta?.caption}</Text>
+            <Text className='report__score-level'>{prLowTrust ? '仅供参考' : prMeta?.label || '完成分析'}</Text>
+            <Text className='report__score-caption'>{prLowTrust ? '画面信息有限，建议重拍' : prMeta?.caption}</Text>
           </View>
           <View className='report__score-right'>
             <Text className='report__score-value'>{pr.overall_score ?? '-'}</Text>
@@ -729,7 +696,7 @@ const ReportPage: FC = () => {
             <Text className='report__section-hint'>共 {pr.issues_total} 项</Text>
           </View>
           {pr.issues.length === 0 ? (
-            <Text className='report__empty'>🎉 这一杆没有明显问题！</Text>
+            <Text className='report__empty'>本次分享暂无可展示的问题</Text>
           ) : (
             pr.issues.map((iss, i) => (
               <View key={i} className='report__issue report__issue--public'>
@@ -771,8 +738,6 @@ const ReportPage: FC = () => {
       </View>
     )
   }
-
-  const isSample = analysisId === 'sample'
 
   return (
     <View className='report'>
@@ -889,15 +854,15 @@ const ReportPage: FC = () => {
       >
         <View className='report__score-left'>
           <Text className='report__score-emoji'>{levelMeta?.emoji || '⛳️'}</Text>
-          <Text className='report__score-level'>{levelMeta?.label || '分析完成'}</Text>
-          <Text className='report__score-caption'>{levelMeta?.caption}</Text>
+          <Text className='report__score-level'>{lowTrust ? '建议重拍' : levelMeta?.label || '分析完成'}</Text>
+          <Text className='report__score-caption'>{lowTrust ? '画面信息有限，分数仅供参考' : levelMeta?.caption}</Text>
         </View>
         <View className='report__score-right'>
           <View className='report__score-value-row'>
             <Text className='report__score-value'>{report.overall_score ?? '-'}</Text>
             <Text className='report__score-unit'>分</Text>
           </View>
-          {typeof report.score_change === 'number' && report.score_change !== 0 && (
+          {!lowTrust && typeof report.score_change === 'number' && report.score_change !== 0 && (
             <Text
               className={[
                 'report__score-change',
@@ -907,7 +872,7 @@ const ReportPage: FC = () => {
               {report.score_change > 0 ? '▲' : '▼'} {Math.abs(report.score_change)}
             </Text>
           )}
-          {typeof report.score_change === 'number' && (
+          {!lowTrust && typeof report.score_change === 'number' && (
             <Text className='report__score-change-hint'>较最近一次同类型分析</Text>
           )}
         </View>
@@ -928,7 +893,7 @@ const ReportPage: FC = () => {
         </View>
       )}
 
-      {primaryFocus && !isSample && (
+      {primaryFocus && (
         <View className='report__focus'>
           <Text className='report__focus-eyebrow'>本周主攻</Text>
           <View className='report__focus-head'>
@@ -953,14 +918,9 @@ const ReportPage: FC = () => {
         </View>
       )}
 
-      {/*
-       * P2-W10：AI 整体可信度色块（W7+W8+W9 服务端能力的最终用户触点）
-       * V1 报告：analysis_confidence 兜底 1.0 → resolveTrustTier='high' → 色块仅显示「AI 高可信」无 CTA
-       * V2 低分：<0.5 → 弹「立即重拍一段」CTA，复用 handleShootAgain
-       */}
-      {report.analysis_confidence != null && (
+      {confidence != null && (
         <TrustBadge
-          confidence={report.analysis_confidence}
+          confidence={confidence}
           onRetake={isSample ? undefined : handleShootAgain}
         />
       )}
@@ -986,7 +946,7 @@ const ReportPage: FC = () => {
           declaredCameraAngle={report.camera_angle}
         />
 
-        {(report.phase_highlights?.length ?? 0) > 0 && (
+        {!lowTrust && (report.phase_highlights?.length ?? 0) > 0 && (
           <View className='report__phase-highlights'>
             <Text className='report__phase-highlights-title'>本次亮点</Text>
             {report.phase_highlights!.map((line, i) => (
@@ -1043,31 +1003,37 @@ const ReportPage: FC = () => {
           />
         </View>
       ) : (
-        radarAxes.length > 0 && (
+        report.phase_scores && (
           <View className='report__section report__section--chart'>
             <View className='report__section-header'>
               <Text className='report__section-title'>六维评分</Text>
-              <Text className='report__section-hint'>点击顶点查看阶段</Text>
+              <Text className='report__section-hint'>点击阶段回看动作</Text>
             </View>
-            <RadarChart axes={radarAxes} onTapAxis={tapPhase} />
+            {radarAxes.length < PHASE_ORDER.length && (
+              <Text className='report__section-hint'>未测得的阶段不计入总分，也不参与弱项比较。</Text>
+            )}
+            {radarAxes.length > 0 && <RadarChart axes={radarAxes} onTapAxis={tapPhase} />}
             <View className='report__phase-list'>
               {PHASE_ORDER.map((key) => {
                 const ps = report.phase_scores?.[key]
-                if (!ps) return null
+                const score = phaseScoreValue(ps)
+                const weakest = score !== null && ps?.is_weakest
                 return (
                   <View
                     key={key}
                     className={[
                       'report__phase-item',
-                      ps.is_weakest ? 'report__phase-item--weakest' : '',
+                      weakest ? 'report__phase-item--weakest' : '',
                     ]
                       .filter(Boolean)
                       .join(' ')}
                     onClick={() => tapPhase(key)}
                   >
                     <Text className='report__phase-name'>{PHASE_FULL_LABEL[key]}</Text>
-                    <Text className='report__phase-score'>{ps.score}</Text>
-                    {ps.is_weakest && <Text className='report__phase-badge'>最需改进</Text>}
+                    <Text className={score === null ? 'report__section-hint' : 'report__phase-score'}>
+                      {score ?? '未测得'}
+                    </Text>
+                    {weakest && <Text className='report__phase-badge'>最需改进</Text>}
                   </View>
                 )
               })}
@@ -1127,7 +1093,7 @@ const ReportPage: FC = () => {
           <Text className='report__section-title'>
             {primaryFocus ? '其他问题' : '问题诊断'}
           </Text>
-          <Text className='report__section-hint'>共 {sortedIssues.length} 项</Text>
+          <Text className='report__section-hint'>共 {confidentIssues.length - (primaryFocus ? 1 : 0)} 项</Text>
         </View>
         {confidentIssues.length === 0 && hiddenIssues.length === 0 ? (
           <Text className='report__empty'>{emptyDiagnosisCopy}</Text>
@@ -1226,12 +1192,12 @@ const ReportPage: FC = () => {
       </View>
 
       {/* ==================== 5. 训练建议 ==================== */}
-      {report.recommendations.length > 0 && (
+      {recommendations.length > 0 && (
         <View className='report__section'>
           <View className='report__section-header'>
             <Text className='report__section-title'>训练建议</Text>
             <Text className='report__section-hint'>
-              共 {report.recommendations.length} 个动作
+              共 {recommendations.length} 个动作
             </Text>
           </View>
           {!isSample && (
@@ -1249,7 +1215,7 @@ const ReportPage: FC = () => {
               </Text>
             </View>
           )}
-          {report.recommendations.map((rec) => {
+          {recommendations.map((rec) => {
             const drill = getDrillDetail(rec.drill_id)
             return (
               <View key={rec.drill_id} className='report__drill'>

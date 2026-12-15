@@ -16,6 +16,7 @@ drill_id 未在 DRILL_TEMPLATES 登记时（理论上不会发生，constants �
 from __future__ import annotations
 
 import logging
+from collections.abc import Sequence
 
 from app.pipeline.constants import (
     ISSUE_DRILL_MAP,
@@ -23,7 +24,7 @@ from app.pipeline.constants import (
     PHASE_LABELS,
 )
 from app.pipeline.diagnose import DiagnosedIssue
-from app.schemas import RecommendationItem
+from app.schemas import IssueItem, RecommendationItem
 
 log = logging.getLogger("ai_engine.recommend")
 
@@ -54,9 +55,10 @@ def _load_drill_details() -> dict[str, dict]:
 
 
 def recommend(
-    issues: list[DiagnosedIssue],
+    issues: Sequence[DiagnosedIssue | IssueItem],
     *,
     max_recommendations: int = MAX_RECOMMENDATIONS_PER_ANALYSIS,
+    sequence_only: bool = False,
 ) -> list[RecommendationItem]:
     """组装推荐列表。
 
@@ -75,7 +77,11 @@ def recommend(
     picked_ids: list[str] = []
     picked_by_drill: dict[str, str] = {}  # drill_id -> issue_type（首个被关联的 issue）
     for issue in issues:
+        if isinstance(issue, IssueItem) and issue.confidence_tier == "hidden":
+            continue
         drills = ISSUE_DRILL_MAP.get(issue.type, [])
+        if sequence_only and issue.type == "over_the_top":
+            drills = ["drill_half_swing"]
         if not drills:
             continue
         take = drills if issue.severity == "high" else drills[:1]
@@ -98,6 +104,18 @@ def recommend(
                 extra={"drill_id": drill_id, "issue_type": picked_by_drill[drill_id]},
             )
             continue
+        if sequence_only and picked_by_drill[drill_id] == "over_the_top":
+            # 只有肩髋时序证据，不能借旧模板变相要求球友改杆路。
+            detail = {
+                **detail,
+                "description": "用慢速半挥杆感受肩部与髋部的启动顺序",
+                "steps": [
+                    "按平常的姿势站好，慢慢上杆到半挥杆位置",
+                    "轻缓转髋，感受肩膀和双手自然跟随",
+                    "放慢动作完成收杆，再看慢放录像，对照肩髋的启动顺序",
+                    "每组 10 次，共 5 组",
+                ],
+            }
         # `target_issue` 覆写为"实际关联到的 issue"（多对一场景下用户才知道这条推荐是干啥的）
         recommendations.append(
             RecommendationItem(
@@ -115,16 +133,17 @@ def recommend(
 
 
 def recommend_with_phase_fallback(
-    issues: list[DiagnosedIssue],
+    issues: Sequence[DiagnosedIssue | IssueItem],
     *,
     phase_scores: dict[str, int] | None = None,
     overall_score: int | None = None,
     weakest_phase: str | None = None,
     max_recommendations: int = MAX_RECOMMENDATIONS_PER_ANALYSIS,
+    sequence_only: bool = False,
 ) -> list[RecommendationItem]:
     """issue 映射 drill；无 issue 且综合分偏低时按最弱阶段兜底 1 条练习。"""
-    recs = recommend(issues, max_recommendations=max_recommendations)
-    if recs or not phase_scores or not weakest_phase:
+    recs = recommend(issues, max_recommendations=max_recommendations, sequence_only=sequence_only)
+    if issues or not phase_scores or not weakest_phase or weakest_phase not in phase_scores:
         return recs
     weak_score = int(phase_scores.get(weakest_phase, 100))
     if (

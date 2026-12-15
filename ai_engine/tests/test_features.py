@@ -4,9 +4,21 @@ from __future__ import annotations
 
 import math
 
+import numpy as np
+import pytest
+
 from app.pipeline.constants import FEATURES
 from app.pipeline.features import extract_features
 from app.pipeline.phases import segment_phases
+from app.pipeline.pose import (
+    LANDMARK_LEFT_ELBOW,
+    LANDMARK_LEFT_HIP,
+    LANDMARK_LEFT_KNEE,
+    LANDMARK_LEFT_SHOULDER,
+    LANDMARK_LEFT_WRIST,
+    LANDMARK_RIGHT_HIP,
+    LANDMARK_RIGHT_SHOULDER,
+)
 
 
 def test_all_15_features_returned(synthetic_pose_result) -> None:
@@ -54,33 +66,108 @@ def test_features_roughly_in_range_for_ideal_swing(synthetic_pose_result) -> Non
     assert feats["tempo_ratio"] > 0.5
 
 
-def test_extract_features_is_fault_tolerant() -> None:
-    """奇异输入不崩溃；算不出的特征跳过（不再灌 ideal 中点虚高分）。"""
-    import numpy as np
+def test_zero_padded_frames_do_not_create_features(synthetic_pose_result) -> None:
+    phases = segment_phases(synthetic_pose_result)
+    keypoints = synthetic_pose_result.keypoints
+    assert extract_features(np.zeros_like(keypoints), phases) == {}
+    assert extract_features(np.full_like(keypoints, np.nan), phases) == {}
 
-    from app.pipeline.phases import PhaseInfo, PhaseSegmentResult
-    from app.pipeline.pose import LANDMARK_LEFT_SHOULDER, LANDMARK_LEFT_WRIST
+    # 漏检一帧不会把头部位移拉大。收杆只剩一个采样点时不评价平衡。
+    keypoints[phases.swing_start + 1] = 0
+    keypoints[-9:] = 0
+    feats = extract_features(keypoints, phases)
+    assert feats["head_lateral_shift"] == 0.0
+    assert "finish_balance" not in feats
 
-    keypoints = np.zeros((30, 33, 3), dtype=np.float32)
-    fake_phases = PhaseSegmentResult(
-        phases={
-            "setup": PhaseInfo(0, 5, 5),
-            "backswing": PhaseInfo(5, 14, 10),
-            "top": PhaseInfo(15, 15, 15),
-            "downswing": PhaseInfo(16, 20, 18),
-            "impact": PhaseInfo(21, 21, 21),
-            "follow_through": PhaseInfo(22, 29, 25),
-        },
-        swing_start=5,
-        swing_end=25,
-        top_frame=15,
-        impact_frame=21,
-        handedness="right",
-        lead_wrist_idx=LANDMARK_LEFT_WRIST,
-        lead_shoulder_idx=LANDMARK_LEFT_SHOULDER,
-        fps=30.0,
-    )
-    feats = extract_features(keypoints, fake_phases)
-    assert isinstance(feats, dict)
-    for name, value in feats.items():
-        assert math.isfinite(value), f"{name} 非有限"
+
+def _set_line(frames: np.ndarray, a: int, b: int, angle: float) -> None:
+    rad = math.radians(angle)
+    frames[..., a, :2] = [0.5, 0.5]
+    frames[..., b, :2] = [0.5 + 0.1 * math.cos(rad), 0.5 + 0.1 * math.sin(rad)]
+
+
+@pytest.mark.parametrize("sign", [-1, 1])
+@pytest.mark.parametrize("hip, shoulder", [(2, 5), (5, 2), (4, 4)])
+def test_sequence_uses_first_real_turn_across_angle_wrap(
+    synthetic_pose_result, sign, hip, shoulder
+) -> None:
+    phases = segment_phases(synthetic_pose_result)
+    kp = synthetic_pose_result.keypoints
+    top = phases.top_frame
+    for a, b, start in [
+        (LANDMARK_LEFT_HIP, LANDMARK_RIGHT_HIP, hip),
+        (LANDMARK_LEFT_SHOULDER, LANDMARK_RIGHT_SHOULDER, shoulder),
+    ]:
+        _set_line(kp[top], a, b, sign * 179.5)
+        # 经过 ±180° 仅变化 1°，小于启动阈值。
+        _set_line(kp[top + 1 : top + start], a, b, -sign * 179.5)
+        _set_line(kp[top + start :], a, b, -sign * 172.0)
+    feats = extract_features(kp, phases)
+    assert feats["downswing_sequence"] == shoulder - hip
+
+
+@pytest.mark.parametrize("sign", [-1, 1])
+def test_release_timing_and_angle_use_short_arc(synthetic_pose_result, sign) -> None:
+    phases = segment_phases(synthetic_pose_result)
+    kp = synthetic_pose_result.keypoints
+    top = phases.top_frame
+    arm = (LANDMARK_LEFT_ELBOW, LANDMARK_LEFT_WRIST)
+    _set_line(kp[top], *arm, sign * 179)
+    _set_line(kp[top + 1 : top + 4], *arm, -sign * 178)
+    _set_line(kp[top + 4 :], *arm, -sign * 161)
+    feats = extract_features(kp, phases)
+    assert feats["wrist_release_angle"] == pytest.approx(20.0, abs=1e-4)
+    assert feats["wrist_release_timing"] == pytest.approx(4 / (phases.impact_frame - top))
+
+
+def test_missing_motion_does_not_invent_ideal_timing(synthetic_pose_result) -> None:
+    phases = segment_phases(synthetic_pose_result)
+    kp = synthetic_pose_result.keypoints
+    # 髋部仍然有变化，但没有观察到肩部启动和释放时机。
+    for a, b in [
+        (LANDMARK_LEFT_SHOULDER, LANDMARK_RIGHT_SHOULDER),
+        (LANDMARK_LEFT_ELBOW, LANDMARK_LEFT_WRIST),
+    ]:
+        _set_line(kp[phases.top_frame :], a, b, 30)
+    feats = extract_features(kp, phases)
+    assert "downswing_sequence" not in feats
+    assert "wrist_release_timing" not in feats
+    assert feats["wrist_release_angle"] == 0.0
+    assert feats["head_lateral_shift"] == 0.0
+    assert feats["finish_balance"] == 0.0
+
+
+def test_degenerate_geometry_only_removes_dependent_readings(synthetic_pose_result) -> None:
+    phases = segment_phases(synthetic_pose_result)
+    kp = synthetic_pose_result.keypoints
+    setup = kp[phases.phases["setup"].key_frame]
+    setup[LANDMARK_LEFT_KNEE] = setup[LANDMARK_LEFT_HIP]
+    setup[LANDMARK_LEFT_SHOULDER] = setup[LANDMARK_LEFT_HIP]
+    setup[LANDMARK_RIGHT_SHOULDER] = setup[LANDMARK_RIGHT_HIP]
+    top = kp[phases.top_frame]
+    top[LANDMARK_LEFT_ELBOW] = top[LANDMARK_LEFT_WRIST]
+    top[LANDMARK_RIGHT_HIP] = top[LANDMARK_LEFT_HIP]
+    feats = extract_features(kp, phases)
+    assert {
+        "spine_angle_setup", "spine_angle_impact_delta", "knee_flexion_setup",
+        "left_arm_straightness", "hip_rotation_top", "x_factor", "downswing_sequence",
+        "wrist_release_timing", "wrist_release_angle",
+    }.isdisjoint(feats)
+    assert feats["top_wrist_position"] == pytest.approx(0.30)
+    assert "shoulder_rotation_top" in feats
+
+
+def test_short_windows_do_not_invent_measurements(synthetic_pose_result) -> None:
+    phases = segment_phases(synthetic_pose_result)
+    phases.impact_frame = phases.top_frame
+    phases.swing_end = phases.swing_start
+    down = phases.phases["downswing"]
+    down.end_frame = down.start_frame
+    finish = phases.phases["follow_through"]
+    finish.end_frame = finish.start_frame
+    feats = extract_features(synthetic_pose_result.keypoints, phases)
+    assert {
+        "downswing_sequence", "wrist_release_angle", "wrist_release_timing",
+        "head_lateral_shift", "tempo_ratio", "finish_balance",
+    }.isdisjoint(feats)
+    assert "spine_angle_setup" in feats

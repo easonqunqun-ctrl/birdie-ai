@@ -27,6 +27,8 @@ from app.schemas.analysis import score_level
 from app.schemas.share import PublicReport, PublicReportIssue, ShareLogRequest
 from app.services.analysis_service import to_proxy_image_url
 from app.services.invitation_service import mask_nickname
+from app.services.issue_visibility import is_visible_issue
+from app.services.scoring_narrative import is_low_trust
 
 
 # ============================================================
@@ -82,7 +84,7 @@ async def get_public_report(
     owner_nickname_masked = mask_nickname(owner.nickname if owner else None)
 
     # 只返回 severity=high/medium 的前 3 个问题（kakadbrush 公开版）
-    issue_rows = sorted(analysis.issues, key=lambda x: x.sort_order)
+    issue_rows = sorted(filter(is_visible_issue, analysis.issues), key=lambda x: x.sort_order)
     public_issues = [
         PublicReportIssue(name=it.name, severity=it.severity)  # type: ignore[arg-type]
         for it in issue_rows
@@ -93,6 +95,10 @@ async def get_public_report(
     quality_warnings_out: list[str] = (
         [str(x) for x in qw if x is not None] if isinstance(qw, list) else []
     )
+
+    # 旧版低置信度报告可能没有警告码，分享时仅补提示，不公开数值。
+    if is_low_trust(analysis.analysis_confidence, quality_warnings_out) and "score_low_trust" not in quality_warnings_out:
+        quality_warnings_out.append("score_low_trust")
 
     return PublicReport(
         id=analysis.id,

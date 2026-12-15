@@ -55,6 +55,7 @@ class PhaseScore(BaseModel):
     score: int
     label: str
     is_weakest: bool = False
+    is_measured: bool = True  # False 时 score 仅为旧客户端兼容值，不参与排序
 
 
 class IssueItem(BaseModel):

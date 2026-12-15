@@ -6,6 +6,7 @@
  */
 
 import { PHASE_LABEL, PHASE_ORDER, type SwingPhaseKey } from '@/constants/phaseLabels'
+import { phaseScoreValue } from '@/utils/phaseScores'
 import type { RadarAxis } from '@/components/radar-chart-types'
 import type { AnalysisReportResponse } from '@/types/analysis'
 import type { ProSwingClipRead } from '@/services/prosService'
@@ -19,18 +20,7 @@ export interface ProPhaseCompareRow {
   proIsReference: boolean
 }
 
-export function buildUserRadarAxes(report: AnalysisReportResponse): RadarAxis[] {
-  if (!report.phase_scores) return []
-  return PHASE_ORDER.map((key) => {
-    const ps = report.phase_scores?.[key]
-    return {
-      key,
-      label: PHASE_LABEL[key],
-      score: ps?.score ?? 0,
-      is_weakest: ps?.is_weakest ?? false,
-    }
-  })
-}
+export { buildUserRadarAxes } from '@/utils/phaseScores'
 
 /** 从职业镜头推导六维参考分：优先 features_snapshot 里与 phase key 同名的数值。 */
 export function deriveProPhaseScores(
@@ -76,8 +66,7 @@ export function buildProPhaseCompareRows(
   const proScores = deriveProPhaseScores(clip)
   const referenceOnly = proScoresAreReferenceOnly(clip)
   return PHASE_ORDER.map((key) => {
-    const userRaw = report.phase_scores?.[key]?.score
-    const userScore = typeof userRaw === 'number' ? userRaw : null
+    const userScore = phaseScoreValue(report.phase_scores?.[key])
     const proScore = proScores[key]
     const delta =
       userScore != null && proScore != null ? userScore - proScore : null

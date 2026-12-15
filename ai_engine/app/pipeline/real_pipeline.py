@@ -28,21 +28,33 @@ from __future__ import annotations
 import logging
 import shutil
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Callable
 
 from app.config import settings
+from app.errors import KeypointMissingError
+from app.pipeline.camera_angle import CameraAngleResult, suggested_camera_angle_for_upload
+from app.pipeline.confidence import ANALYSIS_LOW_THRESHOLD
 from app.pipeline.constants import PHASE_LABELS
 from app.pipeline.diagnose import DiagnosedIssue, diagnose
 from app.pipeline.features import extract_features
 from app.pipeline.phases import PhaseSegmentResult
 from app.pipeline.pose import PoseResult, estimate_poses, quality_warnings_from_pose
+from app.pipeline.pose_scale import SCALE_DEPENDENT_FEATURES, body_scaled_pose, timing_coordinates
 from app.pipeline.club_profiles import to_club_category
 from app.pipeline.preprocess import quality_warnings_from_preprocess
 from app.pipeline.preprocess_router import preprocess_for_pipeline
 from app.pipeline.recommend import recommend_with_phase_fallback
-from app.pipeline.scoring import score_all_phases, score_overall, weakest_phase
+from app.pipeline.score_trust import MIN_FEATURE_CONFIDENCE_TO_SCORE, WARN_SCORE_LOW_TRUST, calibrate_trusted_overall
+from app.pipeline.scoring import (
+    collect_skipped_features_for_scoring,
+    measured_phase_scores,
+    phase_evidence_coverage,
+    score_all_phases,
+    score_overall,
+    weakest_phase,
+)
 from app.pipeline.scoring_narrative import build_phase_highlights
 from app.pipeline.visualize import (
     dump_pose_parquet,
@@ -82,6 +94,8 @@ class PipelineCtx:
     quality_warnings: list[str]
     fps: float
     declared_camera_angle: str | None = None
+    angle_result: CameraAngleResult | None = None
+    feature_confidences: dict[str, float] | None = None
 
 
 # P2-W7 ENG-B：enrichment hook。V1 默认 None 不调用，保持行为冻结；
@@ -137,13 +151,36 @@ async def run_real_analysis(
     )
 
     # 2. 姿态估计 + 关键点时域降噪（减少单帧跳变污染特征）
-    pose_result = estimate_poses(pre.normalized_video_path)
+    selected = getattr(req, "selected_swing_index", None)
+    use_selection_geometry = club_aware_scoring or selected is not None
+    raw_pose = estimate_poses(
+        pre.normalized_video_path,
+        side_padding=pre.side_padding if use_selection_geometry else 0,
+        mirror_for_pose=use_selection_geometry and pre.mirror_for_pose,
+    )
     from app.pipeline.pose_denoise import denoise_pose_result
 
-    pose_result = denoise_pose_result(pose_result)
-    from app.pipeline.pose_refine import refine_pose_result
+    # V2 的分段、读数和回放必须是同一时刻。单向滤波只移动部分关节，
+    # 在快速下杆时会把前几帧的手腕和当前帧的肘部拼成一条不存在的前臂。
+    timing_pose = denoise_pose_result(raw_pose, filter_occluded_positions=use_selection_geometry)
+    geometry = None
+    aspect = pre.width / pre.height if pre.height > 0 and pre.width > 0 else None
+    # 上传时尚未确定引擎版本，显式选杆也需使用与预览一致的候选坐标。
+    scaled = body_scaled_pose(timing_pose, aspect) if use_selection_geometry else None
+    motion_pose = timing_coordinates(scaled) if scaled is not None else timing_pose
+    if club_aware_scoring:
+        from app.pipeline.features import geometry_keypoints
+        from app.pipeline.pose_refine import apply_bone_length_visibility_penalty
 
-    pose_result = refine_pose_result(pose_result)
+        geometry = geometry_keypoints(timing_pose.keypoints, aspect or 1.0)
+        pose_result = replace(
+            timing_pose,
+            visibility=apply_bone_length_visibility_penalty(geometry, timing_pose.visibility, fps=timing_pose.fps),
+        )
+    else:
+        from app.pipeline.pose_refine import refine_pose_result
+
+        pose_result = refine_pose_result(timing_pose)
     quality_warnings = _merge_quality_warnings(
         quality_warnings_from_preprocess(pre),
         quality_warnings_from_pose(pose_result),
@@ -166,8 +203,7 @@ async def run_real_analysis(
     )
 
     phases, raw_candidates, selected_idx = segment_phases_with_multi_swing(
-        pose_result,
-        selected_swing_index=getattr(req, "selected_swing_index", None),
+        motion_pose, selected_swing_index=selected,
     )
     swing_candidates_out = [
         SwingCandidateItem(**c.to_dict(fps)) for c in raw_candidates
@@ -175,25 +211,57 @@ async def run_real_analysis(
     ms_warning = multi_swing_engine_warning(raw_candidates, selected_idx, fps)
 
     # 4. 特征抽取 + 机位推断（须在 rotation_track 之前，B2 DTL 门控）
-    features = extract_features(pose_result.keypoints, phases)
-
     from app.pipeline.camera_angle import infer_camera_angle_from_pose
 
+    setup = phases.phases["setup"]
+    # 机位有自己的准备期中位数滤波，不让窗口外的上杆或试挥参与。
     angle_result = infer_camera_angle_from_pose(
-        pose_result, declared_raw=getattr(req, "camera_angle", None)
+        raw_pose if club_aware_scoring else pose_result,
+        declared_raw=req.camera_angle,
+        setup_window=(setup.start_frame, setup.end_frame) if club_aware_scoring else None,
+        frame_aspect=aspect,
     )
     effective_camera_angle = angle_result.effective_angle
+    # 用户声明和低置信回退机位都不足以校正手别或启用三维估计。
+    front_view = (
+        club_aware_scoring
+        and isinstance(angle_result, CameraAngleResult)
+        and suggested_camera_angle_for_upload(angle_result) == "face_on"
+        and not angle_result.should_recommend_retake
+    )
+    if front_view:
+        from app.pipeline.handedness import refine_handedness
+
+        phases = refine_handedness(timing_pose, phases, camera_angle="face_on")
+    features = extract_features(
+        scaled.keypoints if club_aware_scoring and scaled is not None else pose_result.keypoints,
+        phases,
+        geometry=geometry,
+    )
+    if club_aware_scoring:
+        from app.pipeline.phases import has_sustained_top_hold
+
+        if scaled is None:
+            for name in SCALE_DEPENDENT_FEATURES:
+                features.pop(name, None)
+        if effective_camera_angle == "face_on":
+            # 正面肩髋线与垂直线的夹角是侧倾，不能与向前弯腰的标尺比较。
+            features.pop("spine_angle_setup", None)
+            features.pop("knee_flexion_setup", None)
+        if "tempo_ratio" in features and has_sustained_top_hold(motion_pose, phases):
+            features.pop("tempo_ratio")
 
     rotation_track_meta: list = []
     from app.pipeline.rotation_track import apply_rotation_track
 
     features = apply_rotation_track(
         features,
-        pose_result.keypoints,
+        geometry if geometry is not None else pose_result.keypoints,
         phases,
         visibility=pose_result.visibility,
         camera_angle=effective_camera_angle,  # type: ignore[arg-type]
         track_result_out=rotation_track_meta,
+        depth_pose=motion_pose if front_view else None,
     )
     if rotation_track_meta and rotation_track_meta[0].quality_warnings:
         quality_warnings = _merge_quality_warnings(
@@ -205,79 +273,108 @@ async def run_real_analysis(
     )
     # P2-M7-R1：sanitize / 诊断全路径用 effective；计分仅 V2（club_aware）带机位 profile
     scoring_camera_angle = effective_camera_angle if club_aware_scoring else None
-    from app.pipeline.feature_measurability import sanitize_features, scoring_quality_warnings
-    from app.pipeline.scoring import collect_skipped_features_for_scoring
+    from app.pipeline.feature_measurability import (
+        MIN_MEASURABILITY_TO_DIAGNOSE,
+        WARN_ANGLE_LIMITED_SCORING,
+        measurability,
+        sanitize_features,
+        scoring_quality_warnings,
+    )
 
     features, sanitize_warnings = sanitize_features(
         features, camera_angle=effective_camera_angle  # type: ignore[arg-type]
     )
     quality_warnings = _merge_quality_warnings(quality_warnings, sanitize_warnings)
-    if scoring_camera_angle is not None:
-        from app.pipeline.feature_measurability import WARN_ANGLE_LIMITED_SCORING
-
-        skipped = collect_skipped_features_for_scoring(
-            features, camera_angle=scoring_camera_angle  # type: ignore[arg-type]
-        )
-        quality_warnings = _merge_quality_warnings(
-            quality_warnings,
-            scoring_quality_warnings(scoring_camera_angle, skipped),  # type: ignore[arg-type]
-        )
-        if sanitize_warnings and WARN_ANGLE_LIMITED_SCORING not in quality_warnings:
-            quality_warnings = _merge_quality_warnings(
-                quality_warnings, [WARN_ANGLE_LIMITED_SCORING]
-            )
+    # V1 仍用原始量表与权重，但和 V2 一样排除机位无法测量的读数。
+    skipped = collect_skipped_features_for_scoring(features, camera_angle=effective_camera_angle)
+    quality_warnings = _merge_quality_warnings(
+        quality_warnings, scoring_quality_warnings(effective_camera_angle, skipped)
+    )
+    if sanitize_warnings and (club_aware_scoring or effective_camera_angle == "down_the_line"):
+        quality_warnings = _merge_quality_warnings(quality_warnings, [WARN_ANGLE_LIMITED_SCORING])
 
     # 5. 计分前特征置信度（V2：低置信维度不参与计分）
     feature_confidences_for_score = None
     if club_aware_scoring:
         from app.pipeline.feature_confidence_map import compute_feature_confidences
 
-        feature_confidences_for_score = compute_feature_confidences(pose_result, phases)
+        confidences = compute_feature_confidences(pose_result, phases, features, geometry)
+        # 即使精算降级，关键点清晰也不能代替未提取到的动作读数。
+        feature_confidences_for_score = {name: confidences.get(name, 0.0) for name in features}
+        if rotation_track_meta:
+            track = rotation_track_meta[0]
+            confidence = round(track.rotation_confidence, 3)
+            # 世界坐标已按两窗的原始可见度和三维骨长筛选。肩线投影缩短不应重复降权。
+            if track.source == "world":
+                for name in ("shoulder_rotation_top", "hip_rotation_top", "x_factor"):
+                    if name in features:
+                        feature_confidences_for_score[name] = confidence
+            else:
+                for name in ("shoulder_rotation_top", "x_factor"):
+                    if name in features:
+                        feature_confidences_for_score[name] = min(
+                            feature_confidences_for_score.get(name, 0.0), confidence
+                        )
 
-    # 6. 评分（W22：``club_aware_scoring`` 仅由 V2 入口打开，搭 version_router 灰度爬坡；
-    #    V1 默认 False → 两 profile 维度都 None → 阶段分用 V1 ideal、综合分用单套 PHASE_WEIGHTS，
-    #    生产路径字节不变。打开时按 (机位, 球杆类别) 二维合成 per-feature ideal（阶段分）+
-    #    相位权重（综合分）：ideal 优先级 category>angle>V1；权重 = V1+两维 delta 叠加。
-    #    iron+无机位==V1；真实分析机位必填，故 V2 桶分数会带机位 delta（仅灰度桶）。)
+    # 6. 评分、弱项与诊断使用同一份可用证据。保留完整 features 给可信度计算，
+    # 避免因事先剔除低置信指标而将整段视频的可信度抬高。
+    scoring_features = {
+        name: value
+        for name, value in features.items()
+        if name not in skipped
+        and (
+            feature_confidences_for_score is None
+            or feature_confidences_for_score.get(name, 0.0) >= MIN_FEATURE_CONFIDENCE_TO_SCORE
+        )
+    }
     phase_scores_int = score_all_phases(
-        features,
-        club_category=club_category,
-        camera_angle=scoring_camera_angle,
+        scoring_features, club_category=club_category, camera_angle=scoring_camera_angle,
         feature_confidences=feature_confidences_for_score,
+        world_rotation=bool(front_view and rotation_track_meta and rotation_track_meta[0].source == "world"),
     )
-    overall = score_overall(
-        phase_scores_int,
-        club_category=club_category,
-        camera_angle=scoring_camera_angle,
-        features=features,
-        feature_confidences=feature_confidences_for_score,
-    )
-    weakest = weakest_phase(phase_scores_int)
+    measured = measured_phase_scores(phase_scores_int, scoring_features, camera_angle=scoring_camera_angle)
+    try:
+        overall = score_overall(
+            measured, club_category=club_category, camera_angle=scoring_camera_angle,
+            coverage=phase_evidence_coverage(
+                scoring_features, scoring_camera_angle, feature_confidences=feature_confidences_for_score
+            ) if scoring_camera_angle else None,
+        )
+    except KeypointMissingError:
+        _cleanup_normalized_video(pre.normalized_video_path, req.video_url)
+        raise
+    weakest = weakest_phase(measured) if len(measured) > 1 else None
 
-    # 6. 诊断（V1 默认 ``diagnose``；V2 灰度桶可注入 ``diagnose_v2``）
+    # 7. 诊断门槛比计分更严格，在规则互斥和选取 Top N 之前排除不可靠输入。
+    diagnostic_features = {
+        name: value for name, value in scoring_features.items()
+        if measurability(name, effective_camera_angle) >= MIN_MEASURABILITY_TO_DIAGNOSE
+    }
     diagnose_guard_warnings: list[str] = []
+    diagnosis_options = {}
+    if club_aware_scoring and diagnose_fn is not None:
+        from app.pipeline.real_pipeline_v2 import diagnose_v2
+
+        if diagnose_fn is diagnose_v2:
+            diagnosis_options = {
+                "club_category": club_category,
+                "feature_confidences": feature_confidences_for_score,
+            }
     issues_raw = diagnose_impl(
-        features,
+        diagnostic_features,
         phases,
         camera_angle=effective_camera_angle,  # type: ignore[call-arg]
         guard_warnings_out=diagnose_guard_warnings,  # type: ignore[call-arg]
+        **diagnosis_options,
     )
     if diagnose_guard_warnings:
         quality_warnings = _merge_quality_warnings(
             quality_warnings, diagnose_guard_warnings
         )
 
-    # 7. 推荐（无 issue 时按最弱阶段兜底）
-    recommendations = recommend_with_phase_fallback(
-        issues_raw,
-        phase_scores=phase_scores_int,
-        overall_score=overall,
-        weakest_phase=weakest,
-    )
-
-    # 8. 组装 schema
-    phase_scores: dict[str, PhaseScore] = {
-        p: PhaseScore(score=s, label=PHASE_LABELS[p], is_weakest=(p == weakest))
+    # 8. 保留六段时间戳与兼容分数，实测标记决定是否显示数字。
+    phase_scores = {
+        p: PhaseScore(score=s, label=PHASE_LABELS[p], is_measured=p in measured)
         for p, s in phase_scores_int.items()
     }
 
@@ -333,28 +430,7 @@ async def run_real_analysis(
         for it in issues_raw
     ]
 
-    duration_ms = int((time.perf_counter() - t0) * 1000)
-    log.info(
-        "real_analysis_done",
-        extra={
-            "analysis_id": req.analysis_id,
-            "overall_score": overall,
-            "weakest": weakest,
-            "num_issues": len(issues),
-            "num_recommendations": len(recommendations),
-            "skeleton_video_url": skeleton_url,
-            "skeleton_data_url": skeleton_data_url,
-            "duration_ms": duration_ms,
-        },
-    )
-
-    # 清理：预处理产物 tmp 视频（避免 Celery worker 容器被临时文件塞满）。
-    try:
-        tmp = Path(pre.normalized_video_path)
-        if tmp.exists() and tmp != Path(req.video_url):
-            tmp.unlink()
-    except Exception:  # pragma: no cover - 清理失败不影响主流程
-        pass
+    _cleanup_normalized_video(pre.normalized_video_path, req.video_url)
 
     result = AnalyzeResult(
         analysis_id=req.analysis_id,
@@ -363,15 +439,10 @@ async def run_real_analysis(
         phase_scores=phase_scores,
         phase_timestamps=phase_timestamps,
         issues=issues,
-        recommendations=recommendations,
         skeleton_video_url=skeleton_url,
         skeleton_data_url=skeleton_data_url,
         thumbnail_url=thumb_url,
-        duration_ms=duration_ms,
         quality_warnings=quality_warnings,
-        phase_highlights=build_phase_highlights(
-            phase_scores_int, quality_warnings=quality_warnings
-        ),
         swing_candidates=swing_candidates_out,
         selected_swing_index=selected_idx if raw_candidates else 0,
         skeleton_pending=derived.skeleton_pending,
@@ -404,36 +475,77 @@ async def run_real_analysis(
             fps=fps,
             # P2-W13-B：把用户声明的机位透传给 V2 enrichment，让 attach_declared
             # 能算出 mismatch（用户声明 face_on 但 detected dtl 时 warning）
-            declared_camera_angle=getattr(req, "camera_angle", None),
+            declared_camera_angle=req.camera_angle,
+            angle_result=angle_result,
+            feature_confidences=feature_confidences_for_score,
         )
         try:
             enrichment_fn(result, ctx)
         except Exception as exc:  # noqa: BLE001
-            # enrichment 出错不影响主报告交付；记日志由调用方解决
+            # 精算异常不能沿用旧协议默认的满置信度，也不让未分级的判断进入练习。
             log.warning(
                 "enrichment_fn_failed",
                 extra={"analysis_id": req.analysis_id, "err": repr(exc)},
             )
-        else:
-            if club_aware_scoring:
-                from app.pipeline.score_trust import calibrate_trusted_overall
+            result.analysis_confidence = 0.0
+            for issue in result.issues:
+                issue.confidence_tier = "hidden"
+                issue.confidence = 0.0
 
-                calibrated, trust_warnings = calibrate_trusted_overall(
-                    result.overall_score or 0,
-                    phase_scores_int,
-                    feature_confidences=result.feature_confidences
-                    or feature_confidences_for_score,
-                    analysis_confidence=result.analysis_confidence or 1.0,
-                    quality_warnings=quality_warnings,
-                    camera_angle=scoring_camera_angle,
-                )
-                result.overall_score = calibrated
-                if trust_warnings:
-                    result.quality_warnings = _merge_quality_warnings(
-                        result.quality_warnings or [], trust_warnings
-                    )
+        if club_aware_scoring:
+            calibrated, trust_warnings = calibrate_trusted_overall(
+                overall,
+                measured,
+                feature_confidences=result.feature_confidences or feature_confidences_for_score,
+                analysis_confidence=result.analysis_confidence,
+                quality_warnings=result.quality_warnings,
+                camera_angle=scoring_camera_angle,
+            )
+            result.overall_score = calibrated
+            result.quality_warnings = _merge_quality_warnings(result.quality_warnings, trust_warnings)
 
+    # 9. 先完成可信度分级再生成建议，避免隐藏诊断占据推荐名额。
+    low_trust = (
+        result.analysis_confidence < ANALYSIS_LOW_THRESHOLD
+        or WARN_SCORE_LOW_TRUST in result.quality_warnings
+    )
+    if low_trust or len(measured) == 1:
+        result.quality_warnings = _merge_quality_warnings(result.quality_warnings, [WARN_SCORE_LOW_TRUST])
+        weakest = None
+    else:
+        result.phase_highlights = build_phase_highlights(measured, quality_warnings=result.quality_warnings)
+    if weakest is not None and result.phase_scores:
+        result.phase_scores[weakest].is_weakest = True
+    result.recommendations = recommend_with_phase_fallback(
+        result.issues,
+        phase_scores=measured,
+        overall_score=result.overall_score,
+        weakest_phase=weakest,
+        sequence_only=club_aware_scoring,
+    )
+    result.duration_ms = int((time.perf_counter() - t0) * 1000)
+    log.info(
+        "real_analysis_done",
+        extra={
+            "analysis_id": req.analysis_id,
+            "overall_score": result.overall_score,
+            "weakest": weakest,
+            "num_issues": len(result.issues),
+            "num_recommendations": len(result.recommendations),
+            "duration_ms": result.duration_ms,
+        },
+    )
     return result
+
+
+def _cleanup_normalized_video(normalized_path: Path, video_url: str) -> None:
+    """清理引擎转码生成的临时文件，保留本地原片。"""
+    tmp = Path(normalized_path)
+    if tmp != Path(video_url):
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            log.warning("normalized_video_cleanup_failed", exc_info=True)
 
 
 def _merge_quality_warnings(*groups: list[str]) -> list[str]:

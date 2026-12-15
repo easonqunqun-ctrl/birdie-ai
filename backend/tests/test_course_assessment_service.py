@@ -22,8 +22,8 @@ from app.services.course_assessment_service import (
     evaluate_attempt,
     maybe_upgrade_stage,
     parse_pass_criteria,
+    score_from_analysis,
 )
-
 
 # ============================================================
 # 1. parse_pass_criteria
@@ -229,6 +229,26 @@ def test_missing_score_treated_as_zero():
     )
     assert out.passed is False
     assert out.score == 0
+
+
+@pytest.mark.parametrize(("criteria_phase", "key"), [("impact", "impact"), ("takeaway", "backswing")])
+def test_unmeasured_phase_is_not_an_assessment_attempt(criteria_phase, key):
+    score = score_from_analysis(
+        overall_score=90,
+        phase_scores={key: {"score": 50, "is_measured": False}},
+        phase=criteria_phase,
+    )
+    assert score is None
+    with pytest.raises(AssessmentError) as exc:
+        evaluate_attempt(
+            criteria=_criteria(phase=criteria_phase),
+            analysis=_analysis(score=score),
+            today_attempts=0,
+        )
+    assert exc.value.code == ERR_ANALYSIS_INCOMPLETE
+    assert score_from_analysis(
+        overall_score=90, phase_scores={key: {"score": 50}}, phase=criteria_phase
+    ) == 50
 
 
 def test_mode_mismatch_takes_priority_over_max_attempts():

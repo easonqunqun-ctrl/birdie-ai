@@ -16,7 +16,6 @@ import numpy as np
 import pytest
 
 from app.pipeline.confidence import (
-    ISSUE_CONFIRMED_THRESHOLD,
     ISSUE_LEANING_THRESHOLD,
 )
 from app.pipeline.phases import PhaseInfo, PhaseSegmentResult
@@ -48,7 +47,7 @@ from app.pipeline.real_pipeline_v2 import (
     _visibility_sub_for_feature,
     reset_caches,
 )
-from app.pipeline.rule_engine import RuleCondition, RuleEngine
+from app.pipeline.rule_engine import RuleCondition
 from app.schemas import AnalyzeResult, IssueItem
 
 
@@ -113,7 +112,6 @@ def test_lead_landmark_indices_returns_none_for_static_features():
     phases = _phases_right_handed()
     for name in (
         "spine_angle_setup",
-        "knee_flexion_setup",
         "x_factor",
         "head_lateral_shift",
         "finish_balance",
@@ -124,12 +122,12 @@ def test_lead_landmark_indices_returns_none_for_static_features():
 def test_lead_landmark_indices_right_handed_uses_left_wrist_elbow():
     phases = _phases_right_handed()
     assert _lead_landmark_indices("top_wrist_position", phases) == [
-        LANDMARK_NOSE, LANDMARK_LEFT_WRIST, LANDMARK_LEFT_SHOULDER,
+        LANDMARK_NOSE, LANDMARK_LEFT_WRIST,
     ]
     assert _lead_landmark_indices("wrist_release_angle", phases) == [
         LANDMARK_LEFT_WRIST, LANDMARK_LEFT_ELBOW,
     ]
-    assert _lead_landmark_indices("tempo_ratio", phases) == [LANDMARK_LEFT_WRIST]
+    assert _lead_landmark_indices("tempo_ratio", phases) == [LANDMARK_LEFT_WRIST, LANDMARK_RIGHT_WRIST]
     assert _lead_landmark_indices("finish_height", phases) == [
         LANDMARK_LEFT_WRIST, LANDMARK_LEFT_SHOULDER,
     ]
@@ -151,11 +149,19 @@ def test_landmark_indices_for_falls_back_to_static_table():
         LANDMARK_LEFT_ANKLE, LANDMARK_RIGHT_ANKLE,
     }
     assert set(_landmark_indices_for("head_lateral_shift", phases)) == {LANDMARK_NOSE}
-    assert set(_landmark_indices_for("knee_flexion_setup", phases)) == {
-        LANDMARK_LEFT_HIP, LANDMARK_RIGHT_HIP,
-        LANDMARK_LEFT_KNEE, LANDMARK_RIGHT_KNEE,
-        LANDMARK_LEFT_ANKLE, LANDMARK_RIGHT_ANKLE,
-    }
+
+
+@pytest.mark.parametrize("left_handed", [False, True])
+def test_lead_arm_and_leg_confidence_follow_measured_side(left_handed):
+    phases = _phases_left_handed() if left_handed else _phases_right_handed()
+    arm = [LANDMARK_RIGHT_SHOULDER, LANDMARK_RIGHT_ELBOW, LANDMARK_RIGHT_WRIST] if left_handed else [
+        LANDMARK_LEFT_SHOULDER, LANDMARK_LEFT_ELBOW, LANDMARK_LEFT_WRIST,
+    ]
+    leg = [LANDMARK_RIGHT_HIP, LANDMARK_RIGHT_KNEE, LANDMARK_RIGHT_ANKLE] if left_handed else [
+        LANDMARK_LEFT_HIP, LANDMARK_LEFT_KNEE, LANDMARK_LEFT_ANKLE,
+    ]
+    assert _landmark_indices_for("knee_flexion_setup", phases) == leg
+    assert _landmark_indices_for("left_arm_straightness", phases) == arm
 
 
 def test_landmark_indices_for_unknown_feature_returns_empty():
@@ -168,6 +174,8 @@ def test_static_table_covers_all_phase_features_except_lead_dependent():
     from app.pipeline.constants import FEATURES
 
     lead_features = {
+        "knee_flexion_setup",
+        "left_arm_straightness",
         "top_wrist_position",
         "wrist_release_angle",
         "wrist_release_timing",
@@ -221,10 +229,11 @@ def test_phase_frames_wrist_release_spans_top_to_impact():
     assert frames == list(range(25, 36))  # 25..35
 
 
-def test_phase_frames_head_lateral_shift_uses_swing_range():
+def test_phase_frames_head_lateral_shift_uses_setup_to_top():
     phases = _phases_right_handed()
     frames = _feature_phase_frames("head_lateral_shift", phases, num_frames=60)
-    assert frames == list(range(5, 56))
+    assert frames == list(range(2, 26))
+    assert _feature_phase_frames("tempo_ratio", phases, num_frames=60) == list(range(5, 36))
 
 
 def test_phase_frames_finish_balance_takes_last_10_frames():

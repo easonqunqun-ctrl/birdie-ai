@@ -348,7 +348,7 @@ def test_ideal_for_angle_face_on_overrides():
 
 def test_ideal_for_angle_dtl_overrides():
     lo, hi = ideal_for_angle("top_wrist_position", "down_the_line")
-    assert (lo, hi) == (0.15, 0.38)
+    assert (lo, hi) == (0.12, 0.42)
 
 
 def test_ideal_for_angle_fallback_to_v1_when_no_override():
@@ -365,10 +365,15 @@ def test_ideal_for_angle_unknown_feature_raises():
         ideal_for_angle("nonexistent_feature", "face_on")
 
 
-def test_ideal_overrides_cover_at_least_three_features_per_angle():
-    """W19 DoD §4.2：双套 ideal v0.1 至少 3 特征更新。"""
+def test_angle_overrides_are_measurable_in_each_view():
+    """侧拍腕高有独立标尺，转肩和伸臂角度不能因有标尺而被当成可测。"""
+    from app.pipeline.feature_measurability import MIN_MEASURABILITY_TO_SCORE, measurability
+
     assert len(IDEAL_OVERRIDES_BY_ANGLE["face_on"]) >= 3
-    assert len(IDEAL_OVERRIDES_BY_ANGLE["down_the_line"]) >= 3
+    assert "top_wrist_position" in IDEAL_OVERRIDES_BY_ANGLE["down_the_line"]
+    for angle, overrides in IDEAL_OVERRIDES_BY_ANGLE.items():
+        for feature in overrides:
+            assert measurability(feature, angle) >= MIN_MEASURABILITY_TO_SCORE
 
 
 # ============================================================

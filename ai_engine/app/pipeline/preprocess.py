@@ -100,6 +100,8 @@ class PreprocessResult:
     frame_loss_ratio: float
     quality_score: float  # 综合分 0-1，用于 `is_quality_ok`
     low_clarity_frame_ratio: float = 0.0
+    side_padding: int = 0  # 全片确认的单侧黑边像素数，原视频及画幅保持不变
+    mirror_for_pose: bool = False  # 仅统一模型输入方向，输出仍按原片定位
 
     @property
     def is_quality_ok(self) -> bool:
@@ -281,6 +283,8 @@ def preprocess_video(
         frame_loss_ratio=stats.frame_loss_ratio,
         quality_score=quality_score,
         low_clarity_frame_ratio=stats.low_clarity_frame_ratio,
+        side_padding=stats.side_padding,
+        mirror_for_pose=stats.mirror_for_pose,
     )
 
     # 6. 质量门（与 precheck 共用 enforce_quality_gates）
@@ -479,6 +483,8 @@ class _ScanStats:
     stability_score: float
     frame_loss_ratio: float
     low_clarity_frame_ratio: float
+    side_padding: int = 0
+    mirror_for_pose: bool = False
 
 
 def _quick_scan_quality(video_path: Path, *, max_elapsed_sec: float = 5.0) -> _ScanStats:
@@ -550,6 +556,42 @@ def _quick_scan_quality(video_path: Path, *, max_elapsed_sec: float = 5.0) -> _S
     )
 
 
+def _symmetric_side_padding(frame: np.ndarray) -> int:
+    """保守识别两侧等宽纯黑边，排除暗景、单侧留白和窄边。"""
+    width = frame.shape[1]
+    black = 8  # 容纳解码后黑色像素的少量偏差
+    if frame[:, 0].max() > black or frame[:, -1].max() > black:
+        return 0
+    content = np.flatnonzero(frame.max(axis=0).max(axis=1) > black)
+    if not len(content):
+        return 0
+    left, right = int(content[0]), int(content[-1])
+    if left != width - 1 - right or left < max(4, width * 0.05) or right - left + 1 < width * 0.25:
+        return 0
+    # 紧邻黑边的两列都需要明确的明暗跳变，以免把暗色背景当作留白。
+    edges = frame[:, [left, right]].max(axis=2)
+    return left if ((edges >= 24).mean(axis=0) >= 0.25).all() else 0
+
+
+def _mirror_for_pose(energy: np.ndarray | None, samples_per_column: int) -> bool:
+    """统一左右镜像的推理输入。使用运动分布的偏度，不依赖人物在画面中的绝对位置。"""
+    if energy is None or samples_per_column <= 0:
+        return False
+    total = float(energy.sum())
+    # 均方根低于 2 个灰度级时容易受解码噪声支配。
+    if total < 4 * samples_per_column * len(energy):
+        return False
+    weights = energy / total
+    x = np.arange(len(energy), dtype=np.float64)
+    centered = x - (x @ weights)
+    variance = float(centered**2 @ weights)
+    if variance < 1.0:
+        return False
+    # 镜像只改变三阶中心矩的符号。近似对称时保留原方向，避免由微小噪声决定翻转。
+    skewness = float(centered**3 @ weights) / variance**1.5
+    return skewness < -0.1
+
+
 def _scan_quality(video_path: Path) -> _ScanStats:
     """顺序遍历视频计算质量指标。
 
@@ -574,6 +616,9 @@ def _scan_quality(video_path: Path) -> _ScanStats:
     prev_gray: np.ndarray | None = None
     read_ok = 0
     read_fail = 0
+    padding: int | None = None
+    motion: np.ndarray | None = None
+    motion_rows = 0
 
     try:
         while True:
@@ -585,6 +630,11 @@ def _scan_quality(video_path: Path) -> _ScanStats:
                 read_fail += 1
                 continue
             read_ok += 1
+
+            # 借用已有的全帧扫描。只要有一帧不符，整片使用原画幅，避免逐帧裁切抖动。
+            if padding != 0:
+                current = _symmetric_side_padding(frame)
+                padding = current if padding is None or current == padding else 0
 
             # 降采样到 320 短边
             h, w = frame.shape[:2]
@@ -599,13 +649,17 @@ def _scan_quality(video_path: Path) -> _ScanStats:
 
             # 稳像：与前一帧的平均绝对差
             if prev_gray is not None:
-                diff = float(np.mean(np.abs(gray.astype(np.int16) - prev_gray.astype(np.int16))))
-                diff_values.append(diff)
+                delta = np.subtract(gray, prev_gray, dtype=np.int16)
+                diff_values.append(float(np.mean(np.abs(delta))))
+                if motion is None:
+                    motion = np.zeros(gray.shape[1], dtype=np.float64)
+                motion += np.square(delta, dtype=np.float32).sum(axis=0, dtype=np.float64)
+                motion_rows += gray.shape[0]
             prev_gray = gray
     finally:
         cap.release()
 
-    return _scan_stats_from_samples(
+    stats = _scan_stats_from_samples(
         fps=fps,
         width=width,
         height=height,
@@ -615,6 +669,9 @@ def _scan_quality(video_path: Path) -> _ScanStats:
         clarity_values=clarity_values,
         diff_values=diff_values,
     )
+    stats.side_padding = padding or 0
+    stats.mirror_for_pose = _mirror_for_pose(motion, motion_rows)
+    return stats
 
 
 def _scan_stats_from_samples(

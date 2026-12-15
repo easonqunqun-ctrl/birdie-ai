@@ -21,8 +21,9 @@ def shoulder_rotation_from_video(
 ) -> tuple[float | None, list[str], RotationTrackResult | None]:
     """pose → phases → rotation_track，返回肩转读数与 quality_warnings。"""
     pre = preprocess_video(str(video_path))
-    pose_result = refine_pose_result(denoise_pose_result(estimate_poses(pre.normalized_video_path)))
-    phases, _, _ = segment_phases_with_multi_swing(pose_result)
+    timing_pose = denoise_pose_result(estimate_poses(pre.normalized_video_path))
+    phases, _, _ = segment_phases_with_multi_swing(timing_pose)
+    pose_result = refine_pose_result(timing_pose)
     features = extract_features(pose_result.keypoints, phases)
     angle_result = infer_camera_angle_from_pose(
         pose_result,

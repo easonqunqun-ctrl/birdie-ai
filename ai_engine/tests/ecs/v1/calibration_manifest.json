@@ -5,22 +5,32 @@
     {
       "ecs_clip_id": "ci_teaching_ideal",
       "pose_profile": "ideal_swing",
-      "expected_issues": ["chicken_wing", "early_extension", "steep_shoulder", "under_rotation"]
+      "expected_issues": ["chicken_wing", "early_extension"]
     },
     {
       "ecs_clip_id": "ci_amateur_solid",
       "pose_profile": "amateur_solid",
-      "expected_issues": ["chicken_wing", "loss_of_posture", "steep_shoulder", "under_rotation"]
+      "expected_issues": ["chicken_wing", "loss_of_posture"]
     },
     {
       "ecs_clip_id": "ci_top_amateur_early_ext",
       "pose_profile": "early_extension_swing",
-      "expected_issues": ["chicken_wing", "early_extension", "steep_shoulder", "under_rotation"]
+      "expected_issues": ["chicken_wing", "early_extension"]
     },
     {
       "ecs_clip_id": "ci_dispute_sway",
       "pose_profile": "sway_swing",
-      "expected_issues": ["chicken_wing", "steep_shoulder", "under_rotation"]
+      "expected_issues": ["chicken_wing"]
+    },
+    {
+      "ecs_clip_id": "ci_isolated_under_rotation",
+      "pose_profile": "isolated_under_rotation",
+      "expected_issues": ["chicken_wing", "early_extension", "under_rotation"]
+    },
+    {
+      "ecs_clip_id": "ci_isolated_steep_shoulder",
+      "pose_profile": "isolated_steep_shoulder",
+      "expected_issues": ["chicken_wing", "early_extension", "steep_shoulder"]
     }
   ]
 }

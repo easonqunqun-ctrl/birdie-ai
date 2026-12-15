@@ -22,8 +22,7 @@ import {
   POSTER_WXA_CODE_SRC_SIZE,
   PosterInput,
   axisLabelAnchor,
-  deriveLevel,
-  levelColor,
+  posterRating,
   radarPoint,
   truncateLabel,
 } from './posterLayout'
@@ -106,15 +105,14 @@ export function drawPoster(
   input: PosterInput,
   assets: PosterAssets = { thumbnailImage: null, wxaCodeImage: null },
 ): DrawPosterResult {
-  const level = input.scoreLevel ?? deriveLevel(input.overallScore)
-  const accent = levelColor(level)
+  const { accent, text } = posterRating(input, POSTER_LEVEL_LABEL)
 
   drawBackground(ctx, accent)
   drawHeader(ctx)
   drawScoreCard(
     ctx,
     input.overallScore,
-    level,
+    text ?? '待评级',
     accent,
     input.clubLabel,
     input.cameraAngleLabel,
@@ -129,7 +127,7 @@ export function drawPoster(
   return {
     accentColor: accent,
     scoreText: formatScore(input.overallScore),
-    levelText: level ? POSTER_LEVEL_LABEL[level] : '--',
+    levelText: text ?? '--',
     issuesDrawn,
   }
 }
@@ -175,7 +173,7 @@ function drawHeader(ctx: PosterCanvasContext): void {
 function drawScoreCard(
   ctx: PosterCanvasContext,
   score: number | null,
-  level: AnalysisScoreLevel | null,
+  badgeText: string,
   accent: string,
   clubLabel: string,
   cameraLabel: string,
@@ -209,7 +207,6 @@ function drawScoreCard(
   ctx.textBaseline = 'alphabetic'
   ctx.fillText('/100', cardX + 40 + scoreWidthEstimate(score), cardY + 180)
 
-  const badgeText = level ? POSTER_LEVEL_LABEL[level] : '待评级'
   drawLevelBadge(ctx, cardX + cardW - 40, cardY + 36, badgeText, accent)
 
   ctx.fillStyle = POSTER_COLORS.inkSoft
@@ -359,7 +356,7 @@ function drawIssues(
   if (items.length === 0) {
     ctx.fillStyle = POSTER_COLORS.inkMuted
     ctx.font = '500 30px sans-serif'
-    ctx.fillText('暂未识别到突出问题，继续保持！', marginX, issuesTop + 64, textMaxWidth)
+    ctx.fillText('本次分享暂无可展示的问题', marginX, issuesTop + 64, textMaxWidth)
   }
 
   return items.length

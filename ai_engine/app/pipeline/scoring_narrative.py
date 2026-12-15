@@ -20,8 +20,7 @@ def build_phase_highlights(
 
     if quality_warnings and WARN_ANGLE_LIMITED_SCORING in quality_warnings:
         lines.append(
-            "当前机位下，系统主要依据下杆顺序、击球与手臂轨迹等「画面可测」维度计分；"
-            "转肩类指标仅供参考，同机位多拍几次看趋势更有意义。"
+            "当前机位下，部分动作看不清。本次只按能测得的动作计分，建议固定机位再拍几次看变化。"
         )
 
     ranked = sorted(
@@ -45,12 +44,12 @@ def build_phase_highlights(
             )
             praise_count += 1
 
-    if praise_count == 0 and ranked:
-        weakest_phase, weakest_score = ranked[-1]
+    if praise_count == 0 and len(ranked) > 1:
+        # 并列时与 weakest_phase 一样按阶段顺序优先。
+        weakest_phase, weakest_score = min(ranked, key=lambda item: item[1])
         if weakest_score < 65:
             label = PHASE_LABELS.get(weakest_phase, weakest_phase)
             lines.append(
-                f"本次「{label}」相对最弱（{weakest_score} 分），建议优先打磨这一环；"
-                "下方训练建议会给出对应练习。"
+                f"本次「{label}」相对最弱（{weakest_score} 分），建议先回看这一段动作。"
             )
     return lines

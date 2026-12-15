@@ -9,6 +9,8 @@ import {
   formatTrustMiniLabel,
   HIGH_CONFIDENCE_THRESHOLD,
   LOW_CONFIDENCE_THRESHOLD,
+  reportConfidence,
+  reportNeedsRetake,
   resolveTrustTier,
   shouldRecommendRetake,
 } from '../trustLabel'
@@ -63,4 +65,26 @@ describe('formatTrustMiniLabel', () => {
     expect(formatTrustMiniLabel(null)).toBe('AI 高可信')
     expect(formatTrustMiniLabel(undefined)).toBe('AI 高可信')
   })
+})
+
+describe('reportConfidence', () => {
+  it('V1 和旧报告兼容默认值不展示，V2 保留真实零值并提示重拍', () => {
+    expect(reportConfidence({ engine_version: 'v1', analysis_confidence: 1 })).toBeNull()
+    expect(reportConfidence({ analysis_confidence: 1 })).toBeNull()
+    expect(reportConfidence({ engine_version: 'v2' })).toBeNull()
+    const zero = reportConfidence({ engine_version: 'v2', analysis_confidence: 0, quality_warnings: ['score_low_trust'] })
+    expect(zero).toBe(0)
+    expect(shouldRecommendRetake(zero)).toBe(true)
+    expect(reportConfidence({ engine_version: 'v2', analysis_confidence: 1 })).toBe(1)
+  })
+  it('低可信警告时不额外标注高可信', () => {
+    expect(reportConfidence({ engine_version: 'v2', analysis_confidence: 0.9, quality_warnings: ['score_low_trust'] })).toBeNull()
+  })
+})
+
+test('分享与报告采用相同的重拍条件，兼容 V1 默认值', () => {
+  expect(reportNeedsRetake({ engine_version: 'v2', analysis_confidence: 0 })).toBe(true)
+  expect(reportNeedsRetake({ engine_version: 'v1', analysis_confidence: 1, quality_warnings: ['score_low_trust'] })).toBe(true)
+  expect(reportNeedsRetake({ engine_version: 'v1' })).toBe(false)
+  expect(reportNeedsRetake({ engine_version: 'v2', analysis_confidence: 0.85 })).toBe(false)
 })

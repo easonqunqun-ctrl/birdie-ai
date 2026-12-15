@@ -67,6 +67,17 @@ def test_phase_average_accepts_v2_dict_phase_scores() -> None:
     assert match_svc._phase_average(phase_scores) == pytest.approx(85.0)
 
 
+def test_phase_average_skips_placeholders_but_counts_actual_fifty() -> None:
+    scores = {
+        "setup": 80,
+        "backswing": {"score": 50, "is_measured": True},
+        "impact": {"score": 50, "is_measured": False},
+    }
+    assert match_svc._phase_average(scores) == 65.0
+    assert match_svc._phase_average({"impact": scores["impact"]}) is None
+    assert match_svc._phase_average({"takeaway": 76}) == 76.0
+
+
 def test_rank_clip_matches_orders_by_score_desc() -> None:
     analysis = match_svc.AnalysisMatchInput(
         club_type="iron_7",

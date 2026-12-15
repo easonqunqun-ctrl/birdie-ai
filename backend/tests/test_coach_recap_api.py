@@ -138,7 +138,7 @@ async def _seed_analysis_with_issue(*, user_id: str, student_name: str) -> str:
 
 
 def test_summary_quality_gate() -> None:
-    from app.services.llm.coach_recap_prompt import RecapIssueBrief, RecapStudentContext
+    from app.services.llm.coach_recap_prompt import RecapIssueBrief, RecapStudentContext, build_fallback_summary
 
     ctx = RecapStudentContext(
         student_user_id="usr_1",
@@ -155,10 +155,14 @@ def test_summary_quality_gate() -> None:
             )
         ],
     )
-    good = "## 课程概述\n## 张三 的本次表现\nEarly Extension 需要关注。"
+    good = build_fallback_summary([ctx], session_date="2026-12-14")
     bad = "## 课程概述\n整体不错。"
+    too_short = "## 课程概述\n## 张三 的本次表现\nEarly Extension 需要关注。"
+    unrelated = good.replace("Early Extension", "抛杆").replace("early_extension", "casting")
     assert summary_passes_quality_gate(good, [ctx]) is True
     assert summary_passes_quality_gate(bad, [ctx]) is False
+    assert summary_passes_quality_gate(too_short, [ctx]) is False
+    assert summary_passes_quality_gate(unrelated, [ctx]) is False
 
 
 @pytest.mark.asyncio

@@ -16,6 +16,7 @@ import pytest
 from app.pipeline.diagnose import DiagnosedIssue
 from app.pipeline.visualize import (
     MIN_SKELETON_PLAYBACK_FPS,
+    _pose_connections,
     dump_pose_parquet,
     extract_issue_keyframes,
     extract_keyframe,
@@ -29,6 +30,16 @@ from tests.conftest import HAS_CV2, HAS_FFMPEG, needs_cv2, needs_ffmpeg
 # ============================================================
 # 工具：生成一个 30 帧 320x240 的纯色视频用于 OpenCV 读取测试
 # ============================================================
+
+
+def test_saved_pose_connections_without_model_import(monkeypatch) -> None:
+    import sys
+
+    monkeypatch.setitem(sys.modules, "mediapipe", None)
+    edges = _pose_connections()
+    assert len(edges) == len(set(edges)) == 35
+    assert {joint for edge in edges for joint in edge} == set(range(33))
+    assert {(11, 12), (13, 15), (14, 16), (23, 24), (27, 31), (28, 32)} <= set(edges)
 
 
 def _make_solid_color_video(path: Path, *, width: int = 320, height: int = 240, frames: int = 30, fps: int = 30) -> bool:

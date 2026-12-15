@@ -8,7 +8,7 @@
  * - 输入异常：null / undefined / 空数组 / 未知 severity
  */
 
-import { groupIssuesByConfidence } from '@/utils/issueConfidenceGroup'
+import { compareIssueNames, groupIssuesByConfidence, visibleRecommendations } from '@/utils/issueConfidenceGroup'
 import type { AnalysisIssueDetail } from '@/types/analysis'
 
 function makeIssue(
@@ -125,5 +125,48 @@ describe('groupIssuesByConfidence', () => {
     const { confident, hidden } = groupIssuesByConfidence(issues)
     expect(confident.map((x) => x.type)).toEqual(['casting', 'over_the_top', 'legacy_v1'])
     expect(hidden.map((x) => x.type)).toEqual(['early_extension'])
+  })
+})
+
+describe('compareIssueNames', () => {
+  test('隐藏的问题既不出现在摘要，也不因切换置信级别误报进步或新问题', () => {
+    const hidden = makeIssue({ type: 'casting', confidence_tier: 'hidden', severity: 'high' })
+    const visible = makeIssue({ type: 'casting', confidence_tier: 'confirmed' })
+    expect(compareIssueNames([hidden], [visible])).toEqual({
+      before: [], after: ['casting'], resolved: [], newly: [],
+    })
+    expect(compareIssueNames([visible], [hidden])).toEqual({
+      before: ['casting'], after: [], resolved: [], newly: [],
+    })
+    expect(compareIssueNames([makeIssue({ type: 'legacy' })], [hidden])).toEqual({
+      before: ['legacy'], after: [], resolved: ['legacy'], newly: [],
+    })
+  })
+})
+
+describe('visibleRecommendations', () => {
+  const hidden = makeIssue({ type: 'casting', confidence_tier: 'hidden', severity: 'high' })
+  const visible = makeIssue({ type: 'sway', confidence_tier: 'confirmed' })
+  const report = {
+    issues: [hidden, visible],
+    phase_scores: {
+      backswing: { score: 50, is_measured: false, label: '上杆', is_weakest: false },
+      top: { score: 50, label: '顶点', is_weakest: true },
+    },
+    recommendations: [
+      { target_issue: 'casting', drill_id: 'a' },
+      { target_issue: 'sway', drill_id: 'b' },
+      { target_issue: 'weak_backswing', drill_id: 'c' },
+      { target_issue: 'weak_top', drill_id: 'd' },
+    ],
+  }
+
+  it('不推荐隐藏问题或未测阶段，保留实测与历史建议', () => {
+    expect(visibleRecommendations(report, [hidden], false).map((r) => r.drill_id)).toEqual(['b', 'd'])
+  })
+
+  it('只有隐藏问题或整体低可信时不按弱项补推练习', () => {
+    expect(visibleRecommendations({ ...report, issues: [hidden] }, [hidden], false)).toEqual([])
+    expect(visibleRecommendations(report, [hidden], true).map((r) => r.drill_id)).toEqual(['b'])
   })
 })

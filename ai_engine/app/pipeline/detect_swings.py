@@ -11,6 +11,8 @@ from app.pipeline.multi_swing import (
     detect_swing_candidates,
 )
 from app.pipeline.pose import estimate_poses
+from app.pipeline.pose_denoise import denoise_pose_result
+from app.pipeline.pose_scale import body_scaled_pose, timing_coordinates
 from app.pipeline.preprocess import preprocess_video
 from app.pipeline.swing_candidate_previews import build_swing_candidate_items
 from app.schemas import DetectSwingsRequest, DetectSwingsResult
@@ -28,8 +30,14 @@ def run_detect_swings(req: DetectSwingsRequest) -> DetectSwingsResult:
     try:
         pre = preprocess_video(req.video_url)
         fps = pre.fps
-        pose_result = estimate_poses(pre.normalized_video_path)
-        raw = detect_swing_candidates(pose_result)
+        raw_pose = estimate_poses(
+            pre.normalized_video_path, side_padding=pre.side_padding, mirror_for_pose=pre.mirror_for_pose,
+        )
+        pose_result = denoise_pose_result(raw_pose, filter_occluded_positions=True)
+        width, height = getattr(pre, "width", None), getattr(pre, "height", None)
+        aspect = width / height if width and height else None
+        scaled = body_scaled_pose(pose_result, aspect)
+        raw = detect_swing_candidates(timing_coordinates(scaled) if scaled is not None else pose_result)
         if len(raw) > 5:
             raise MultiSwingOverflowError(
                 f"检测到 {len(raw)} 段挥杆，超过上限 5"
@@ -46,8 +54,13 @@ def run_detect_swings(req: DetectSwingsRequest) -> DetectSwingsResult:
             suggested_camera_angle_for_upload,
         )
 
+        # 与分段的 Setup 保持一致，跳过片头试挥，取默认候选起杆前半秒。
+        setup_frames = round(fps * 0.5)
+        stop = raw[default_idx].start_frame if raw else setup_frames
         angle_result = infer_camera_angle_from_pose(
-            pose_result, use_address_window=True
+            raw_pose,
+            setup_window=(max(0, stop - setup_frames), stop - 1),
+            frame_aspect=aspect,
         )
         suggested = suggested_camera_angle_for_upload(angle_result)
         log.info(

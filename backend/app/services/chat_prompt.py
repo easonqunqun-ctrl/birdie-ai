@@ -26,12 +26,15 @@ from sqlalchemy.orm import selectinload
 
 from app.models.analysis import AnalysisIssue, SwingAnalysis
 from app.models.user import User
+from app.services.issue_visibility import is_visible_issue
 from app.services.profile_v2_prompt_context import build_v2_context
+from app.services.scoring_narrative import is_low_trust
 
 # 模板版本号；改动模板语义时一定要升版
 # v1 → v2 升版：P2-M9-04 引入画像 2.0 prompt 注入（差点 / 目标 / 训练偏好）；
 # 旧 ChatSession 的 system_prompt_version 仍保留 'v1' 作审计字段。
-SYSTEM_PROMPT_VERSION = "v2"
+# v3：摘要仅使用可见诊断，区分未发现问题与证据不足。
+SYSTEM_PROMPT_VERSION = "v3"
 
 # 最近分析摘要条数：3 条已能呈现短期趋势；太多会挤占 LLM 上下文
 RECENT_ANALYSES_COUNT = 3
@@ -129,9 +132,11 @@ def _format_analysis_brief(a: SwingAnalysis) -> str:
     when = a.analyzed_at.strftime("%m-%d") if a.analyzed_at else "时间未知"
     # 取最高优先级的 issue（sort_order=0 或 severity=high）做"主要问题"
     key_issues: list[AnalysisIssue] = sorted(
-        a.issues or [],
+        filter(is_visible_issue, a.issues or []),
         key=lambda x: ({"high": 0, "medium": 1, "low": 2}.get(x.severity, 3), x.sort_order),
     )
+    if not key_issues and (a.issues or is_low_trust(a.analysis_confidence, a.quality_warnings)):
+        return f"{when} · {club} · 综合 {score} 分 · 画面证据不足，请建议重拍，勿推断动作问题。"
     issue_names = "、".join(i.name for i in key_issues[:2]) or "无明显问题"
     return f"{when} · {club} · 综合 {score} 分 · 主要问题：{issue_names}"
 

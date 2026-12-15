@@ -12,6 +12,8 @@ import { PHASE_LABEL, PHASE_ORDER } from '@/constants/phaseLabels'
 import { SCORE_LEVEL_META, scoreLevelFromScore } from '@/constants/scoreLevel'
 import { CAMERA_ANGLE_LABEL, CLUB_TYPE_LABEL } from '@/types/analysis'
 import type { AnalysisReportResponse } from '@/types/analysis'
+import { compareIssueNames } from '@/utils/issueConfidenceGroup'
+import { phaseScoreValue } from '@/utils/phaseScores'
 import { track } from '@/utils/track'
 import './compare.scss'
 
@@ -36,10 +38,6 @@ function clubAngleLine(r: AnalysisReportResponse): string {
   const club = CLUB_TYPE_LABEL[r.club_type] ?? r.club_type
   const angle = CAMERA_ANGLE_LABEL[r.camera_angle] ?? r.camera_angle
   return `${club} · ${angle}`
-}
-
-function issueNameSet(r: AnalysisReportResponse): Set<string> {
-  return new Set(r.issues.map((i) => i.name))
 }
 
 const ComparePage: FC = () => {
@@ -91,24 +89,18 @@ const ComparePage: FC = () => {
   const phaseRows = useMemo(() => {
     if (!earlier || !later) return []
     return PHASE_ORDER.map((key) => {
-      const sE = earlier.phase_scores?.[key]?.score
-      const sL = later.phase_scores?.[key]?.score
+      const sE = phaseScoreValue(earlier.phase_scores?.[key])
+      const sL = phaseScoreValue(later.phase_scores?.[key])
       const delta =
         typeof sE === 'number' && typeof sL === 'number' ? sL - sE : null
       return { key, label: PHASE_LABEL[key], earlier: sE, later: sL, delta }
     })
   }, [earlier, later])
 
-  const issueDiff = useMemo(() => {
-    if (!earlier || !later) {
-      return { resolved: [] as string[], newly: [] as string[] }
-    }
-    const before = issueNameSet(earlier)
-    const after = issueNameSet(later)
-    const resolved = [...before].filter((n) => !after.has(n))
-    const newly = [...after].filter((n) => !before.has(n))
-    return { resolved, newly }
-  }, [earlier, later])
+  const issueDiff = useMemo(
+    () => compareIssueNames(earlier?.issues, later?.issues),
+    [earlier, later],
+  )
 
   const scoreDelta = useMemo(() => {
     if (!earlier || !later) return 0
@@ -180,9 +172,6 @@ const ComparePage: FC = () => {
   const levelL = scoreLevelFromScore(later.overall_score)
   const metaE = levelE ? SCORE_LEVEL_META[levelE] : null
   const metaL = levelL ? SCORE_LEVEL_META[levelL] : null
-
-  const topIssues = (r: AnalysisReportResponse, n: number) =>
-    r.issues.slice(0, n).map((i) => i.name)
 
   return (
     <ScrollView scrollY className='compare'>
@@ -296,8 +285,8 @@ const ComparePage: FC = () => {
                 <Text className='compare__phase-cell compare__phase-cell--label'>
                   {row.label}
                 </Text>
-                <Text className='compare__phase-cell'>{row.earlier ?? '—'}</Text>
-                <Text className='compare__phase-cell'>{row.later ?? '—'}</Text>
+                <Text className='compare__phase-cell'>{row.earlier ?? '未测得'}</Text>
+                <Text className='compare__phase-cell'>{row.later ?? '未测得'}</Text>
                 <Text
                   className={[
                     'compare__phase-cell',
@@ -326,11 +315,11 @@ const ComparePage: FC = () => {
         <Text className='compare__section-title'>问题摘要</Text>
         <View className='compare__issues-row'>
           <View className='compare__issues-col'>
-            <Text className='compare__issues-tag'>较早 · {earlier.issues.length} 项</Text>
-            {earlier.issues.length === 0 ? (
-              <Text className='compare__issues-empty'>无明显问题</Text>
+            <Text className='compare__issues-tag'>较早 · {issueDiff.before.length} 项</Text>
+            {issueDiff.before.length === 0 ? (
+              <Text className='compare__issues-empty'>暂无可对比的问题</Text>
             ) : (
-              topIssues(earlier, 3).map((name) => (
+              issueDiff.before.slice(0, 3).map((name) => (
                 <Text key={name} className='compare__issues-item'>
                   · {name}
                 </Text>
@@ -338,11 +327,11 @@ const ComparePage: FC = () => {
             )}
           </View>
           <View className='compare__issues-col'>
-            <Text className='compare__issues-tag'>较晚 · {later.issues.length} 项</Text>
-            {later.issues.length === 0 ? (
-              <Text className='compare__issues-empty'>无明显问题</Text>
+            <Text className='compare__issues-tag'>较晚 · {issueDiff.after.length} 项</Text>
+            {issueDiff.after.length === 0 ? (
+              <Text className='compare__issues-empty'>暂无可对比的问题</Text>
             ) : (
-              topIssues(later, 3).map((name) => (
+              issueDiff.after.slice(0, 3).map((name) => (
                 <Text key={name} className='compare__issues-item'>
                   · {name}
                 </Text>

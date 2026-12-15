@@ -5,14 +5,12 @@
  * 与 750×1334 `drawPoster` 共用色板 / 几何 / 输入类型。
  */
 
-import type { AnalysisScoreLevel } from '@/types/analysis'
 import {
   POSTER_COLORS,
   POSTER_WXA_CODE_SRC_SIZE,
   PosterInput,
   axisLabelAnchor,
-  deriveLevel,
-  levelColor,
+  posterRating,
   radarPoint,
   truncateLabel,
 } from './posterLayout'
@@ -48,18 +46,17 @@ export function drawPosterTimeline(
   input: PosterInput,
   assets: PosterAssets = { thumbnailImage: null, wxaCodeImage: null },
 ): DrawPosterTimelineResult {
-  const level = input.scoreLevel ?? deriveLevel(input.overallScore)
-  const accent = levelColor(level)
+  const { accent, text } = posterRating(input, POSTER_TL_LEVEL_LABEL)
 
   drawBackground(ctx, accent)
-  drawHero(ctx, input, level, accent)
+  drawHero(ctx, input, text ?? '待评级', accent)
   const issuesDrawn = drawDetail(ctx, input, accent)
   drawCta(ctx, assets.wxaCodeImage, accent)
 
   return {
     accentColor: accent,
     scoreText: formatScore(input.overallScore),
-    levelText: level ? POSTER_TL_LEVEL_LABEL[level] : '--',
+    levelText: text ?? '--',
     issuesDrawn,
   }
 }
@@ -80,7 +77,7 @@ function drawBackground(ctx: PosterCanvasContext, accent: string): void {
 function drawHero(
   ctx: PosterCanvasContext,
   input: PosterInput,
-  level: AnalysisScoreLevel | null,
+  levelText: string,
   accent: string,
 ): void {
   ctx.textAlign = 'center'
@@ -98,7 +95,6 @@ function drawHero(
   ctx.textBaseline = 'middle'
   ctx.fillText(formatScore(input.overallScore), POSTER_TL_WIDTH / 2, POSTER_TL_HERO.scoreCenterY)
 
-  const levelText = level ? POSTER_TL_LEVEL_LABEL[level] : '待评级'
   drawLevelChip(ctx, POSTER_TL_WIDTH / 2, POSTER_TL_HERO.levelChipY, levelText, accent)
 
   ctx.fillStyle = '#c5cae9'
@@ -226,7 +222,7 @@ function drawIssues(ctx: PosterCanvasContext, issues: string[], accent: string):
   if (items.length === 0) {
     ctx.fillStyle = POSTER_COLORS.inkMuted
     ctx.font = `500 ${POSTER_TL_DETAIL.issuesFontSize}px sans-serif`
-    ctx.fillText('暂未识别到突出问题，继续保持！', POSTER_TL_MARGIN_X, POSTER_TL_DETAIL.issuesFirstY)
+    ctx.fillText('本次分享暂无可展示的问题', POSTER_TL_MARGIN_X, POSTER_TL_DETAIL.issuesFirstY)
   }
 
   return items.length

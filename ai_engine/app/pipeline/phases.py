@@ -7,26 +7,22 @@
 1. **挥杆活跃区间检测**：以 **lead_wrist**（主手腕）的帧间位移速度做"起势 / 收势"判定，
    速度首次超过 MIN_MOTION_SPEED 的帧 = swing_start；此后速度连续低于阈值一段时间 =
    swing_end（避免把握杆前的小抖动当成起势）
-2. **Top 帧**：挥杆区间内手腕 **y 坐标最小**（MediaPipe y 向下增长，最高位即最小 y）
-3. **Impact 帧**：Top 之后、手腕速度峰值所在帧，且 y 应当接近初始 setup 高度
+2. **Impact 帧**：可见腕部在上杆和收杆两个高位之间经过的低点，近似击球区。
+3. **Top 帧**：在击球前找腕部最高点，有平台时取停顿末端，避免把高收杆当成顶点。
 4. **Setup 帧**：挥杆区间开始前最近的"静止窗"结束位置（取 swing_start 前一帧即可，MVP 简化）
 5. **Follow-through 帧**：swing_end
 6. Backswing = [setup, top)；Downswing = [top, impact)；Follow-through = [impact, follow_end]
 
 Handedness（左右手）
 -------------------
-- 判断"主手"（握杆底手）：顶点时哪只手腕位置**更高**（更接近头部）就是**主手**
-  - 右撇子：左手是底手，顶点时左腕在身体右上方
-  - 左撇子：右手是底手
-- MVP 期用"挥杆区间内手腕总位移" 来选主手：主手轨迹长、副手几乎不动
-  （更稳定，不依赖单帧的 Top 位置误差）
+- 分段按每只腕可见时的运动范围选择跟踪腕，确定候选后只在该段内比较。
+- V2 正面机位再用选中杆的准备位和上杆方向校正。右手挥杆前导侧为左，反之为右。
 
 退化 & 鲁棒性
 -----------
 - 视频太短（< 1.5s）或无明显速度峰 → 抛 `NoSwingError`
 - 关键点 visibility 差的帧用 **valid_mask 屏蔽**，速度计算跳过它们
-- 手腕关键点 visibility 长期为 0（遮挡） → 退化到用**肩中点**估算 phases，
-  但会导致精度下降，log 一条 warning
+- 多杆探测要求同一手腕在相邻帧可见且有足够运动，避免仅由遮挡跳点生成挥杆。
 """
 
 from __future__ import annotations
@@ -44,6 +40,8 @@ from app.pipeline.pose import (
     LANDMARK_LEFT_WRIST,
     LANDMARK_RIGHT_SHOULDER,
     LANDMARK_RIGHT_WRIST,
+    MIN_PER_FRAME_CONFIDENCE,
+    MOTION_REFERENCE_FPS,
     PoseResult,
 )
 
@@ -52,7 +50,7 @@ log = logging.getLogger("ai_engine.phases")
 
 # ==================== 阈值 ====================
 
-# 帧间位移速度阈值（归一化坐标；手腕移动约 0.01 / 帧 ≈ 1% 图像宽 / 33ms）
+# 1/30 秒等效位移速度阈值（归一化坐标）
 MIN_MOTION_SPEED = 0.008
 
 # 速度跌破阈值持续多少帧视为挥杆结束
@@ -95,7 +93,7 @@ class PhaseSegmentResult:
         swing_start / swing_end: 挥杆活跃区间（不含 setup 前置和 follow 后置）
         top_frame / impact_frame: 关键帧
         handedness: "right"（右撇子）/ "left"
-        lead_wrist_idx / lead_shoulder_idx: 主侧（底手）的关键点编号
+        lead_wrist_idx / lead_shoulder_idx: 前导侧的关键点编号
         fps: 帧率，便于调用方转秒
     """
 
@@ -113,51 +111,46 @@ class PhaseSegmentResult:
 # ==================== 辅助函数 ====================
 
 
-def _wrist_speed(keypoints: np.ndarray, valid_mask: np.ndarray, wrist_idx: int) -> np.ndarray:
-    """计算手腕逐帧位移速度（像素/帧，归一化坐标）。
-
-    对于无效帧（valid_mask=False），输出速度填 0，避免错把遮挡当成静止或剧烈运动。
-    返回 shape=(F,)，第 0 帧速度定义为 0。
-    """
-    wrists = keypoints[:, wrist_idx, :2]  # (F, 2)
-    num_frames = len(wrists)
-    speeds = np.zeros(num_frames, dtype=np.float32)
-
-    for i in range(1, num_frames):
-        if not (valid_mask[i] and valid_mask[i - 1]):
-            speeds[i] = 0.0
-            continue
-        d = wrists[i] - wrists[i - 1]
-        speeds[i] = float(np.linalg.norm(d))
+def _wrist_speed(pose: PoseResult, wrist_idx: int) -> np.ndarray:
+    """优先跟踪腕，仅在相邻两帧内同一腕都可见时取其位移。"""
+    seen = _visible_wrists(pose)
+    xy = pose.keypoints[:, [LANDMARK_LEFT_WRIST, LANDMARK_RIGHT_WRIST], :2]
+    # 两腕各自差分后再选择，避免遮挡切换时把两手之间的距离当作运动。
+    steps = np.diff(np.where(seen[..., None], xy, 0.0), axis=0)
+    both = seen[1:] & seen[:-1]
+    primary = 0 if wrist_idx == LANDMARK_LEFT_WRIST else 1
+    distance = np.where(both, np.linalg.norm(steps, axis=2), 0.0)
+    speeds = np.zeros(pose.num_frames, dtype=np.float32)
+    step = np.where(both[:, primary], distance[:, primary], distance[:, 1 - primary])
+    speeds[1:] = step * (pose.fps / MOTION_REFERENCE_FPS)
     return speeds
 
 
+def _visible_wrists(pose: PoseResult, frames: slice = slice(None)) -> np.ndarray:
+    """整帧有效不代表双腕都可见。范围比较、运动证据与高度计算共用此口径。"""
+    wrists = [LANDMARK_LEFT_WRIST, LANDMARK_RIGHT_WRIST]
+    xy = pose.keypoints[frames, wrists, :2]
+    vis = pose.visibility[frames, wrists]
+    return (
+        pose.valid_mask[frames, None]
+        & np.isfinite(vis)
+        & (vis >= MIN_PER_FRAME_CONFIDENCE)
+        & np.isfinite(xy).all(axis=2)
+        & (xy != 0).any(axis=2)
+    )
+
+
 def _choose_lead_side(
-    keypoints: np.ndarray, valid_mask: np.ndarray
+    pose: PoseResult, window: tuple[int, int] | None = None
 ) -> tuple[Literal["right", "left"], int, int]:
-    """检测握杆主手，返回 (handedness, wrist_idx, shoulder_idx)。
-
-    MVP 策略（详见模块 docstring）：
-    - 统计左右手腕在有效帧上的**总位移**
-    - 位移更大的手 = 主手（握杆底手）
-    - 注意：右撇子的"主手"（下手）其实是左手，因为左手在杆柄下方；然而挥杆过程中两手
-      同步运动，只是**哪边的肩转得更大**决定 handedness
-    - 改用"肩转角大的那侧" 作 lead_side：右撇子上杆时**右肩**往后转（位移大），
-      impact 时**左肩**位置最稳定 → 因此"位移大侧" = non-lead side。为简化，我们
-      直接用位移大侧作 `lead_wrist_idx`（物理上是杆头那侧），下游特征（X-Factor、
-      shoulder rotation）照这个方向取值即可，docs/05 并未强规定方向。
-    """
-    frames = np.arange(len(keypoints))[valid_mask]
-    if len(frames) < 2:
-        return "right", LANDMARK_LEFT_WRIST, LANDMARK_LEFT_SHOULDER
-
-    l_wrist = keypoints[valid_mask, LANDMARK_LEFT_WRIST, :2]
-    r_wrist = keypoints[valid_mask, LANDMARK_RIGHT_WRIST, :2]
-
-    l_range = float(np.linalg.norm(l_wrist.max(axis=0) - l_wrist.min(axis=0)))
-    r_range = float(np.linalg.norm(r_wrist.max(axis=0) - r_wrist.min(axis=0)))
-
-    if l_range >= r_range:
+    """按可见轨迹选择跟踪腕。手别只是初值，正面 V2 会按选中杆复核。"""
+    frames = slice(None) if window is None else slice(window[0], window[1] + 1)
+    seen = _visible_wrists(pose, frames)
+    spans = []
+    for side, wrist in enumerate((LANDMARK_LEFT_WRIST, LANDMARK_RIGHT_WRIST)):
+        xy = pose.keypoints[frames, wrist, :2][seen[:, side]]
+        spans.append(float(np.linalg.norm(np.ptp(xy, axis=0))) if len(xy) >= 2 else 0.0)
+    if spans[0] >= spans[1]:
         return "right", LANDMARK_LEFT_WRIST, LANDMARK_LEFT_SHOULDER
     return "left", LANDMARK_RIGHT_WRIST, LANDMARK_RIGHT_SHOULDER
 
@@ -186,6 +179,110 @@ def _find_active_window(speeds: np.ndarray) -> tuple[int, int]:
     return start, end
 
 
+def _visible_wrist_y(pose: PoseResult) -> np.ndarray:
+    """双手同握一根杆，侧拍常只能看清其中一只。缺测处不补造高度。"""
+    wrists = [LANDMARK_LEFT_WRIST, LANDMARK_RIGHT_WRIST]
+    y = pose.keypoints[:, wrists, 1]
+    vis = pose.visibility[:, wrists]
+    usable = _visible_wrists(pose)
+    weights = np.where(usable, vis, 0.0)
+    total = weights.sum(axis=1)
+    return np.divide(
+        (np.where(usable, y, 0.0) * weights).sum(axis=1),
+        total,
+        out=np.full(len(y), np.nan),
+        where=total > 0,
+    )
+
+
+def sustained_top_window(pose: PoseResult, phases: PhaseSegmentResult) -> slice | None:
+    """同一只可见腕在高位横纵都稳定。顶点略晚时向前找，绝不跨到下杆。"""
+    top = phases.top_frame
+    if not 0 <= phases.swing_start < top < phases.impact_frame < pose.num_frames:
+        return None
+    wrists = [LANDMARK_LEFT_WRIST, LANDMARK_RIGHT_WRIST]
+    xy = pose.keypoints[:, wrists, :2]
+    valid = pose.valid_mask[:, None] & (pose.visibility[:, wrists] >= 0.5) & np.isfinite(xy).all(axis=2)
+    # 优先最近且较长的稳定窗口。交换左右标签不能改变取样区间。
+    for end in range(top, top - round(pose.fps / 15) - 1, -1):
+        for duration in (0.5, 0.4):
+            start = end - max(3, round(pose.fps * duration))
+            if start <= phases.swing_start:
+                continue
+            window = slice(start, end + 1)
+            for side in range(2):
+                seen = valid[window, side]
+                if seen.mean() < 0.8 or not valid[phases.impact_frame, side]:
+                    continue
+                sample = xy[window, side][seen]
+                rise = xy[phases.impact_frame, side, 1] - np.median(sample[:, 1])
+                if rise >= 0.08 and np.ptp(sample, axis=0).max() <= 0.15 * rise:
+                    return window
+    return None
+
+
+def has_sustained_top_hold(pose: PoseResult, phases: PhaseSegmentResult) -> bool:
+    """长时间持顶的练习没有连续节奏。"""
+    return sustained_top_window(pose, phases) is not None
+
+
+def _wrist_turns(y: np.ndarray, start: int, end: int, fps: float) -> tuple[int, int] | None:
+    """寻找高位→低位→高位的完整转折。y 向下增加，击球点必须两侧都有高位支撑。"""
+    indices = np.flatnonzero(np.isfinite(y[start : end + 1])) + start
+    if len(indices) < 7:
+        return None
+    h = y[indices]
+    # 每个候选低点相对于左右两侧高点的落差。选两侧都明显的一处。
+    before = np.minimum.accumulate(h)
+    after = np.minimum.accumulate(h[::-1])[::-1]
+    prominence = h - np.maximum(before, after)
+    bottom = int(np.argmax(prominence))
+    if prominence[bottom] < 0.06 or bottom < 3 or bottom >= len(h) - 2:
+        return None
+    peak = int(np.argmin(h[:bottom]))
+    if h[0] - h[peak] < 0.06 or bottom - peak < 2:
+        return None
+    # 顶点长停顿时取转入下杆的一端。短转向仍保留原最高点，避免平移正常顶点。
+    delta = h[bottom] - h[peak]
+    near_top = np.flatnonzero(h[peak:bottom] <= h[peak] + 0.1 * delta) + peak
+    last = int(near_top[-1])
+    if indices[last] - indices[peak] >= round(0.4 * fps) and bottom - last >= 2:
+        # 持顶时短暂只见一只手，双腕均值会产生小台阶。仍须整体稳定且没有中途落杆。
+        excursion = (h[peak : last + 1] - h[peak]) / delta
+        if np.mean(excursion <= 0.15) >= 0.9 and np.max(excursion) <= 0.25:
+            peak = last
+    return int(indices[peak]), int(indices[bottom])
+
+
+def _event_frames(
+    pose: PoseResult, speeds: np.ndarray, wrist: int, start: int, end: int, y: np.ndarray
+) -> tuple[int, int]:
+    # 主腕高度和速度估计。先检查原始位置，不能让越界保护掩盖高收杆误判。
+    window = slice(start, end + 1)
+    seen = _visible_wrists(pose, window)[:, 0 if wrist == LANDMARK_LEFT_WRIST else 1]
+    h = np.where(seen, pose.keypoints[window, wrist, 1], y[window])
+    top = start + int(np.argmin(np.where(np.isfinite(h), h, np.inf)))
+    turns = _wrist_turns(y, start, end, pose.fps)
+    if turns is not None:
+        turn, bottom = turns
+        # 两种顶点相符且峰速在下杆区间时保留原标尺。收杆更高、长停顿、
+        # 遮挡跳点或峰速落在收杆时，使用双腕可信轨迹确定的顺序。
+        peak = top + int(np.argmax(speeds[top : end + 1]))
+        if (
+            abs(top - turn) > max(1, round(pose.fps * 0.1))
+            or not top < peak <= bottom
+            or pose.visibility[top, wrist] < 0.5
+            or pose.visibility[peak, wrist] < 0.5
+        ):
+            return turns
+    if top <= start:
+        top = start + max(1, (end - start) // 3)
+    if top >= end - 2:
+        top = end - max(2, (end - start) // 5)
+    impact = top + int(np.argmax(speeds[top : end + 1]))
+    return top, max(top + 1, impact)
+
+
 # ==================== 主入口 ====================
 
 
@@ -206,8 +303,6 @@ def segment_phases(
     Raises:
         NoSwingError: 无明显挥杆动作（手腕速度全程低于阈值，或活跃区过短）
     """
-    keypoints = pose.keypoints  # (F, 33, 3)
-    valid_mask = pose.valid_mask
     fps = pose.fps
     num_frames = pose.num_frames
 
@@ -218,14 +313,14 @@ def segment_phases(
         )
 
     # 1. 主手选择
-    handedness, lead_wrist_idx, lead_shoulder_idx = _choose_lead_side(keypoints, valid_mask)
+    handedness, lead_wrist_idx, lead_shoulder_idx = _choose_lead_side(pose, swing_window)
     log.info(
         "handedness_detected",
         extra={"handedness": handedness, "lead_wrist_idx": lead_wrist_idx},
     )
 
     # 2. 手腕速度 + 活跃区间
-    speeds = _wrist_speed(keypoints, valid_mask, lead_wrist_idx)
+    speeds = _wrist_speed(pose, lead_wrist_idx)
     if swing_window is not None:
         swing_start, swing_end = swing_window
         if swing_end - swing_start < MIN_SWING_FRAMES:
@@ -241,34 +336,9 @@ def segment_phases(
             user_message="未检测到挥杆动作，请确保动作完整",
         )
 
-    # 3. Top 帧 = 挥杆区间内主手腕 y 最小（最高位置）。
-    #    只在 valid 帧里找，避免遮挡帧干扰。
-    wrist_y = keypoints[:, lead_wrist_idx, 1]
-    mask_in_window = np.zeros(num_frames, dtype=bool)
-    mask_in_window[swing_start : swing_end + 1] = True
-    search_mask = mask_in_window & valid_mask
-    if not search_mask.any():
-        # 全程无效，退化到仅用 swing_start/swing_end 区间
-        search_mask = mask_in_window
-    wrist_y_masked = np.where(search_mask, wrist_y, np.inf)
-    top_frame = int(np.argmin(wrist_y_masked))
-
-    # 保护：top_frame 必须严格在 swing_start 之后，且给下杆留空间
-    if top_frame <= swing_start:
-        top_frame = swing_start + max(1, (swing_end - swing_start) // 3)
-    if top_frame >= swing_end - 2:
-        top_frame = swing_end - max(2, (swing_end - swing_start) // 5)
-
-    # 4. Impact 帧 = Top 之后手腕速度峰值所在帧
-    post_top_speeds = speeds[top_frame : swing_end + 1]
-    if len(post_top_speeds) == 0:
-        raise NoSwingError("Top 帧后无剩余帧可用于定位 impact")
-    impact_offset = int(np.argmax(post_top_speeds))
-    impact_frame = top_frame + impact_offset
-
-    # 保护：impact 必须在 top 之后至少 1 帧
-    if impact_frame <= top_frame:
-        impact_frame = min(top_frame + 1, swing_end)
+    top_frame, impact_frame = _event_frames(
+        pose, speeds, lead_wrist_idx, swing_start, swing_end, _visible_wrist_y(pose)
+    )
 
     # 5. Setup / Follow 的端点：
     #    swing_start 之前最多取 0.5s（fps*0.5 帧）做 setup 准备帧段

@@ -139,7 +139,7 @@ def compute_severity(rule: Rule, features: Mapping[str, float]) -> float:
 
     取 severity_feature 的第一条 condition 计算偏离度。
     severity_feature 不在 features → 0.0。
-    threshold == 0 → 兜底 1.0（防除 0）。
+    零阈值的肩髋时序按 4 个等效帧归一化；其他零阈值规则继续使用二值兜底。
     """
     feature_name = rule.get_severity_feature()
     if feature_name is None or feature_name not in features:
@@ -153,6 +153,8 @@ def compute_severity(rule: Rule, features: Mapping[str, float]) -> float:
     actual = features[feature_name]
     threshold = primary_cond.threshold
     if threshold == 0:
+        if rule.name == "over_the_top" and feature_name == "downswing_sequence":
+            return min(1.0, abs(actual) / 4.0)
         return 1.0 if actual != 0 else 0.0
     ratio = abs(actual - threshold) / abs(threshold)
     return float(max(0.0, min(1.0, ratio)))
@@ -199,6 +201,8 @@ class RuleEngine:
         self,
         features: Mapping[str, float],
         confidences: Mapping[str, float] | None = None,
+        *,
+        deferred: set[str] | None = None,
     ) -> list[RuleResult]:
         """诊断主入口。
 
@@ -233,8 +237,9 @@ class RuleEngine:
                 )
             )
 
-        # 2. 按 severity 降序排（同 severity → confidence 降序）
-        triggered.sort(key=lambda r: (-r.severity, -r.confidence))
+        # 互斥前优先保留有展示依据的诊断，组内按严重度与置信度降序。
+        deferred = deferred or set()
+        triggered.sort(key=lambda r: (r.type in deferred, -r.severity, -r.confidence))
 
         # 3. 应用互斥矩阵：高 severity 优先；被抑制的丢弃
         kept: list[RuleResult] = []

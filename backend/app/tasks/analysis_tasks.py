@@ -53,6 +53,7 @@ from app.integrations.wechat_subscribe_message import send_analysis_completed_no
 from app.models.analysis import AnalysisIssue, AnalysisRecommendation, SwingAnalysis
 from app.models.user import User
 from app.schemas.analysis import SWING_STAGE_TIMELINE as STAGE_PROGRESSION
+from app.schemas.analysis import PhaseScore
 from app.services import invitation_service, quota_service, training_service
 
 log = structlog.get_logger("tasks.analysis")
@@ -204,7 +205,7 @@ async def _run_swing_analysis_async(analysis_id: str) -> None:
                 engine_result.get("skeleton_data_url"),
                 meta.get("video_url"),
             )
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             log.warning(
                 "skeleton_task_dispatch_failed",
                 analysis_id=analysis_id,
@@ -255,7 +256,7 @@ async def _render_analysis_skeleton_async(
             skeleton_data_url=data_url,
             video_url=src_url,
         )
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         log.warning(
             "derive_skeleton_call_failed",
             analysis_id=analysis_id,
@@ -588,14 +589,7 @@ async def _mark_completed(analysis_id: str, engine_result: dict) -> None:
 def _dump_phase_scores(raw: dict | None) -> dict | None:
     if raw is None:
         return None
-    return {
-        k: {
-            "score": int(v["score"]),
-            "label": v["label"],
-            "is_weakest": bool(v.get("is_weakest", False)),
-        }
-        for k, v in raw.items()
-    }
+    return {k: PhaseScore.model_validate(v).model_dump() for k, v in raw.items()}
 
 
 def _dump_phase_timestamps(raw: dict | None) -> dict | None:

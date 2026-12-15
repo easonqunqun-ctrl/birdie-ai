@@ -56,6 +56,16 @@ describe('seriesForDimension', () => {
     expect(seriesForDimension(pts, 'setup')[0].value).toBe(90)
   })
 
+  it('未测阶段不参与曲线与首末提升计算，历史实测 50 分仍有效', () => {
+    const pts = [
+      { ...BASE_POINTS[0], phase_scores: { setup: { score: 50, is_measured: false } } },
+      { ...BASE_POINTS[1], phase_scores: { setup: { score: 70 } } },
+    ]
+    expect(seriesForDimension(pts, 'setup').map((p) => p.value)).toEqual([70])
+    expect(findBestPhaseImprovement(pts)).toBeNull()
+    expect(findBestPhaseImprovement([{ ...BASE_POINTS[0], phase_scores: { setup: 50 } }, ...pts])?.delta).toBe(20)
+  })
+
   // P2-W12-1：V2 报告才上 tier；V1 / 缺字段不上 tier（避免曲线点变色误导用户）
   it('V2 报告按 analysis_confidence 上 tier；V1 / 缺字段 tier=undefined', () => {
     const pts: ProgressPoint[] = [

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+
 PHASE_LABELS: dict[str, str] = {
     "setup": "站位准备",
     "backswing": "上杆轨迹",
@@ -26,19 +28,32 @@ MAX_PHASE_HIGHLIGHTS = 3
 WARN_ANGLE_LIMITED_SCORING = "angle_limited_scoring"
 
 
+def measured_phase_score(value: object) -> int | float | None:
+    """兼容旧数字和阶段对象。显式缺测才排除，真实 50 分照常使用。"""
+    if isinstance(value, Mapping):
+        if value.get("is_measured") is False:
+            return None
+        value = value.get("score")
+    return value if isinstance(value, (int, float)) else None
+
+
+def is_low_trust(confidence: float | None, warnings: list[str] | None) -> bool:
+    return (confidence is not None and confidence < 0.5) or "score_low_trust" in (warnings or [])
+
+
 def build_phase_highlights(
     phase_scores: dict[str, int] | None,
     *,
     quality_warnings: list[str] | None = None,
+    analysis_confidence: float | None = None,
 ) -> list[str]:
-    if not phase_scores:
+    if not phase_scores or is_low_trust(analysis_confidence, quality_warnings):
         return []
 
     lines: list[str] = []
     if quality_warnings and WARN_ANGLE_LIMITED_SCORING in quality_warnings:
         lines.append(
-            "当前机位下，系统主要依据下杆顺序、击球与手臂轨迹等「画面可测」维度计分；"
-            "转肩类指标仅供参考，同机位多拍几次看趋势更有意义。"
+            "当前机位下，部分动作看不清。本次只按能测得的动作计分，建议固定机位再拍几次看变化。"
         )
 
     ranked = sorted(
@@ -62,12 +77,10 @@ def build_phase_highlights(
             )
             praise_count += 1
 
-    if praise_count == 0 and ranked:
-        weakest_phase, weakest_score = ranked[-1]
+    if praise_count == 0 and len(ranked) > 1:
+        # sorted 保持同分项的阶段顺序，取最小值的第一项，与引擎一致。
+        weakest_phase, weakest_score = min(ranked, key=lambda item: item[1])
         if weakest_score < 65:
             label = PHASE_LABELS.get(weakest_phase, weakest_phase)
-            lines.append(
-                f"本次「{label}」相对最弱（{weakest_score} 分），建议优先打磨这一环；"
-                "下方训练建议会给出对应练习。"
-            )
+            lines.append(f"本次「{label}」相对最弱（{weakest_score} 分），建议先回看这一段动作。")
     return lines

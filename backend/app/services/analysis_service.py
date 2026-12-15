@@ -69,7 +69,14 @@ from app.schemas.analysis import (
     score_level,
 )
 from app.services import quota_service
-from app.services.scoring_narrative import build_phase_highlights
+from app.services.issue_visibility import is_visible_issue
+from app.services.scoring_narrative import (
+    PHASE_LABELS,
+    PHASE_ORDER,
+    build_phase_highlights,
+    is_low_trust,
+    measured_phase_score,
+)
 
 log = logging.getLogger(__name__)
 
@@ -822,12 +829,29 @@ async def get_report(*, analysis_id: str, user: User, db: AsyncSession) -> Analy
             message=f"分析尚未完成（当前状态 {analysis.status}），请先查询 /status 接口",
         )
 
+    quality_warnings_out = (
+        [str(x) for x in analysis.quality_warnings]
+        if isinstance(analysis.quality_warnings, list) else []
+    )
+    confidence = _coerce_list_confidence(getattr(analysis, "analysis_confidence", None))
+    if confidence is None:
+        confidence = 1.0  # 旧记录缺失时兼容 V1，不能覆盖合法的 0.0。
+    mode = getattr(analysis, "analysis_mode", None) or "full_swing"
+    measured_scores = _flatten_phase_scores(analysis.phase_scores) or {}
+    can_rank = len(measured_scores) > 1 and not is_low_trust(confidence, quality_warnings_out)
+
     phase_scores = None
     if analysis.phase_scores:
-        phase_scores = {
-            k: PhaseScore(**v) if isinstance(v, dict) else v
-            for k, v in analysis.phase_scores.items()
-        }
+        phase_scores = {}
+        for key, raw in analysis.phase_scores.items():
+            phase = (
+                PhaseScore(score=int(raw), label=PHASE_LABELS.get(key, key))
+                if isinstance(raw, (int, float))
+                else PhaseScore.model_validate(raw)
+            )
+            if mode == "full_swing" and not can_rank:
+                phase.is_weakest = False
+            phase_scores[key] = phase
     phase_timestamps = None
     if analysis.phase_timestamps:
         phase_timestamps = {
@@ -855,6 +879,20 @@ async def get_report(*, analysis_id: str, user: User, db: AsyncSession) -> Analy
         )
         for it in sorted(analysis.issues, key=lambda x: x.sort_order)
     ]
+    # 旧报告可能在诊断分级之前就生成了建议，读取时同步排除无依据的练习。
+    visible_types = {i.issue_type for i in analysis.issues if is_visible_issue(i)}
+    hidden_types = {i.type for i in issues} - visible_types
+
+    def can_recommend(target: str | None) -> bool:
+        if target in hidden_types:
+            return False
+        # 仅 weak_<阶段名> 是按阶段兜底的练习。
+        if mode == "full_swing" and target and target.startswith("weak_"):
+            phase_key = target.removeprefix("weak_")
+            if phase_key in PHASE_ORDER:
+                return can_rank and not issues and phase_key in measured_scores
+        return True
+
     recs = [
         RecommendationItem(
             drill_id=r.drill_id,
@@ -862,22 +900,17 @@ async def get_report(*, analysis_id: str, user: User, db: AsyncSession) -> Analy
             sort_order=r.sort_order,
         )
         for r in sorted(analysis.recommendations, key=lambda x: x.sort_order)
+        if can_recommend(r.target_issue)
     ]
-
-    _qw = analysis.quality_warnings
-    quality_warnings_out: list[str] = (
-        [str(x) for x in _qw] if isinstance(_qw, list) else []
-    )
 
     # P2-W10：W8 引擎诊断从 DB → response（schema EngineWarningItem 自带 Pydantic 校验）
     _ew = getattr(analysis, "engine_warnings", None)
     engine_warnings_out: list[dict] = _ew if isinstance(_ew, list) else []
 
     phase_highlights_out = build_phase_highlights(
-        {k: int(v.get("score", 0)) for k, v in (analysis.phase_scores or {}).items()}
-        if isinstance(analysis.phase_scores, dict)
-        else None,
+        measured_scores,
         quality_warnings=quality_warnings_out,
+        analysis_confidence=confidence,
     )
 
     return AnalysisReportResponse(
@@ -886,7 +919,7 @@ async def get_report(*, analysis_id: str, user: User, db: AsyncSession) -> Analy
         status=normalize_analysis_status(analysis.status, analysis_id=analysis.id),
         camera_angle=analysis.camera_angle,  # type: ignore[arg-type]
         club_type=analysis.club_type,  # type: ignore[arg-type]
-        analysis_mode=getattr(analysis, "analysis_mode", None) or "full_swing",  # type: ignore[arg-type]
+        analysis_mode=mode,  # type: ignore[arg-type]
         putting_features=_build_putting_features(analysis),
         chipping_features=_build_chipping_features(analysis),
         engine_version=(
@@ -906,7 +939,7 @@ async def get_report(*, analysis_id: str, user: User, db: AsyncSession) -> Analy
         recommendations=recs,
         quality_warnings=quality_warnings_out,
         # P2-W10：confidence + engine_warnings 端到端透传
-        analysis_confidence=float(getattr(analysis, "analysis_confidence", 1.0) or 1.0),
+        analysis_confidence=confidence,
         feature_confidences=(
             dict(getattr(analysis, "feature_confidences", None) or {})
         ),
@@ -1012,15 +1045,14 @@ async def list_analyses(
 # MVP 进步曲线数据（§6.1）
 # ==================================================================
 def _flatten_phase_scores(raw: dict | None) -> dict[str, int] | None:
-    """JSONB phase_scores → 扁平 int map（progress 接口专用，减小 payload）。"""
+    """进步曲线与报告话术共用的实测阶段分。"""
     if not raw or not isinstance(raw, dict):
         return None
     out: dict[str, int] = {}
     for key, val in raw.items():
-        if isinstance(val, dict) and val.get("score") is not None:
-            out[str(key)] = int(val["score"])
-        elif isinstance(val, (int, float)):
-            out[str(key)] = int(val)
+        score = measured_phase_score(val)
+        if score is not None:
+            out[str(key)] = int(score)
     return out or None
 
 

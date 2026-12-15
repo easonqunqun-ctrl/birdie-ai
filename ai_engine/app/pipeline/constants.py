@@ -61,6 +61,8 @@ PHASE_LABELS: dict[str, str] = {
 # 特征元数据（15 个核心特征，docs/05 §2.5-2.6）
 # ============================================================
 
+WORLD_SHOULDER_REFERENCE_DEG = 90.0
+
 
 class FeatureMeta(TypedDict):
     """单个特征的元数据。
@@ -124,7 +126,7 @@ FEATURES: tuple[FeatureMeta, ...] = (
         "ideal_max": 95.0,
         "tolerance": 0.65,
         "weight": 0.44,
-        "pro_reference": "90°",
+        "pro_reference": f"{WORLD_SHOULDER_REFERENCE_DEG:g}°",
     },
     {
         "name": "hip_rotation_top",

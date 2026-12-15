@@ -11,7 +11,8 @@ from app.integrations.llm import AbstractLLMClient, Message
 from app.models.analysis import SwingAnalysis
 from app.models.pro_library import ProClipAnnotation, ProPlayer, ProSwingClip
 from app.services import pro_library_service
-from app.services.analysis_service import _load_owned
+from app.services.analysis_service import _flatten_phase_scores, _load_owned
+from app.services.scoring_narrative import is_low_trust
 
 logger = get_logger("pro_pgc")
 
@@ -69,12 +70,11 @@ def build_pgc_llm_messages(
         f"{k}={v}" for k, v in list(feat.items())[:8] if isinstance(v, (int, float))
     )
     user_block = ""
-    if analysis is not None:
-        phase_bits = []
-        if analysis.phase_scores:
-            for key, val in list(analysis.phase_scores.items())[:6]:
-                if isinstance(val, dict) and val.get("score") is not None:
-                    phase_bits.append(f"{key}={val['score']}")
+    if analysis is not None and is_low_trust(analysis.analysis_confidence, analysis.quality_warnings):
+        user_block = "\n用户视频的可信度较低，请仅解读职业镜头，建议用户换机位重拍。"
+    elif analysis is not None:
+        scores = _flatten_phase_scores(analysis.phase_scores) or {}
+        phase_bits = [f"{key}={score}" for key, score in list(scores.items())[:6]]
         user_block = (
             f"\n用户报告摘要：综合分 {analysis.overall_score}；"
             f"球杆 {analysis.club_type}；机位 {analysis.camera_angle}；"

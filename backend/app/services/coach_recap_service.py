@@ -24,6 +24,7 @@ from app.schemas.coach_recap import (
     CoachRecapListResponse,
 )
 from app.services.coach_student_service import require_active_relation
+from app.services.issue_visibility import is_visible_issue
 from app.services.llm.coach_recap_prompt import (
     RecapIssueBrief,
     RecapStudentContext,
@@ -78,6 +79,7 @@ async def _load_student_contexts(
                 score=int(issue.confidence * 100) if issue.confidence is not None else None,
             )
             for issue in sorted(analysis.issues or [], key=lambda x: x.sort_order)
+            if is_visible_issue(issue)
         ]
         ctx = RecapStudentContext(
             student_user_id=analysis.user_id,

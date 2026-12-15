@@ -28,7 +28,7 @@ class RecapStudentContext:
 SYSTEM_PROMPT = """你是领翼golf的专业高尔夫教练助手，负责把一次课程中多位学员的挥杆分析数据整理成教学报告。
 
 硬性要求：
-1. 必须为每位学员单独写 2-3 句具体观察，必须提到 issue 名称或 issue_type，并引用分数/数据。
+1. 为每位学员单独写 2-3 句具体观察，并引用分数或数据。有诊断项时引用其名称或 issue_type。缺少诊断项时说明依据不足并建议复拍，不推断动作问题或优点。
 2. 禁止空泛套话（如「整体表现不错」「继续加油」）。
 3. 使用 Markdown，结构固定：
    ## 课程概述
@@ -76,9 +76,9 @@ def build_fallback_summary(contexts: list[RecapStudentContext], *, session_date:
                 f"- 重点关注 {top.name}（{top.issue_type}，{top.severity}，{score_txt}），建议下一课针对性练习。"
             )
         else:
-            parts.append("- 本次分析未检出明显 issue，建议保持节奏并录制对比视频。")
+            parts.append("- 本次暂无可供判断的诊断项，请在相同机位录制完整挥杆后复核。")
     parts.append("\n## 下次课程建议")
-    parts.append("- 复习本次 issue 对应 drill，并各录 1 段对比视频便于追踪。")
+    parts.append("- 各录一段完整挥杆作对比，有明确诊断的学员再针对相应问题练习。")
     return "\n".join(parts)
 
 

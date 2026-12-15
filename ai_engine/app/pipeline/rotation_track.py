@@ -8,13 +8,13 @@ Phase B3：weighted_median 融合 + ``rotation_confidence``
 from __future__ import annotations
 
 import logging
-import math
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Literal
 
 import numpy as np
 
-from app.pipeline.features import _line_angle_deg, _safe_frame
+from app.pipeline.features import _angle_delta, _direction_deg
 from app.pipeline.pose import (
     LANDMARK_LEFT_HIP,
     LANDMARK_LEFT_SHOULDER,
@@ -24,6 +24,7 @@ from app.pipeline.pose import (
 
 if TYPE_CHECKING:
     from app.pipeline.phases import PhaseSegmentResult
+    from app.pipeline.pose import PoseResult
 
 log = logging.getLogger("ai_engine.rotation_track")
 
@@ -72,6 +73,7 @@ class RotationTrackResult:
     estimator_b: float | None
     estimator_c_min: float | None
     quality_warnings: list[str] = field(default_factory=list)
+    source: Literal["image", "world"] = "image"
 
     def as_feature_dict(self) -> dict[str, float]:
         out: dict[str, float] = {}
@@ -84,22 +86,16 @@ class RotationTrackResult:
         return out
 
 
-def _norm_angle_delta(current: float, baseline: float) -> float:
-    diff = current - baseline
-    diff = (diff + 180) % 360 - 180
-    return abs(diff)
-
-
 def _shoulder_line_angle(frame_kp: np.ndarray) -> float:
     l_sh = frame_kp[LANDMARK_LEFT_SHOULDER, :2]
     r_sh = frame_kp[LANDMARK_RIGHT_SHOULDER, :2]
-    return _line_angle_deg(l_sh, r_sh)
+    return _direction_deg(l_sh, r_sh)
 
 
 def _hip_line_angle(frame_kp: np.ndarray) -> float:
     l_hip = frame_kp[LANDMARK_LEFT_HIP, :2]
     r_hip = frame_kp[LANDMARK_RIGHT_HIP, :2]
-    return _line_angle_deg(l_hip, r_hip)
+    return _direction_deg(l_hip, r_hip)
 
 
 def _torso_angle_deg(frame_kp: np.ndarray) -> float:
@@ -108,39 +104,44 @@ def _torso_angle_deg(frame_kp: np.ndarray) -> float:
         frame_kp[LANDMARK_LEFT_SHOULDER, :2] + frame_kp[LANDMARK_RIGHT_SHOULDER, :2]
     ) / 2.0
     mid_hip = (frame_kp[LANDMARK_LEFT_HIP, :2] + frame_kp[LANDMARK_RIGHT_HIP, :2]) / 2.0
-    vec = mid_sh - mid_hip
-    return float(math.degrees(math.atan2(vec[0], -vec[1])))
+    # 仅比较方向差，肩髋中点重合时跳过此帧。
+    return _direction_deg(mid_hip, mid_sh)
+
+
+def _valid_angles(
+    keypoints: np.ndarray, frames: range, angle_fn: Callable[[np.ndarray], float]
+) -> Iterator[tuple[int, float]]:
+    """多帧估计只跳过当前信号的无效帧，保留其他方向的有效测量。"""
+    for f in frames:
+        if 0 <= f < len(keypoints):
+            try:
+                angle = angle_fn(keypoints[f])
+            except ValueError:
+                continue
+            yield f, angle
 
 
 def _setup_baseline_angles(
     keypoints: np.ndarray, phases: PhaseSegmentResult
-) -> tuple[float, float, float] | None:
-    """setup 窗内肩线 / 髋线 / 胸廓角 median baseline。"""
+) -> tuple[float | None, float | None, float | None] | None:
+    """在准备窗口内分别计算方向中位数，避免 +179° 和 −179° 被平均成 0°。"""
     setup = phases.phases["setup"]
-    lo = max(0, setup.start_frame)
-    hi = min(len(keypoints) - 1, setup.end_frame)
-    if hi < lo:
-        kp = _safe_frame(keypoints, setup.key_frame)
-        return (
-            _shoulder_line_angle(kp),
-            _hip_line_angle(kp),
-            _torso_angle_deg(kp),
-        )
-    shoulder_vals: list[float] = []
-    hip_vals: list[float] = []
-    torso_vals: list[float] = []
-    for f in range(lo, hi + 1):
-        kp = keypoints[f]
-        shoulder_vals.append(_shoulder_line_angle(kp))
-        hip_vals.append(_hip_line_angle(kp))
-        torso_vals.append(_torso_angle_deg(kp))
-    if not shoulder_vals:
+    frames = range(max(0, setup.start_frame), min(len(keypoints), setup.end_frame + 1))
+    if not frames and 0 <= setup.key_frame < len(keypoints):
+        frames = range(setup.key_frame, setup.key_frame + 1)
+
+    def baseline(angle_fn: Callable[[np.ndarray], float]) -> float | None:
+        values = [angle for _, angle in _valid_angles(keypoints, frames, angle_fn)]
+        if not values:
+            return None
+        return float(np.median(np.unwrap(values, period=360.0)))
+
+    shoulder = baseline(_shoulder_line_angle)
+    hip = baseline(_hip_line_angle)
+    torso = baseline(_torso_angle_deg)
+    if shoulder is None and hip is None and torso is None:
         return None
-    return (
-        float(np.median(shoulder_vals)),
-        float(np.median(hip_vals)),
-        float(np.median(torso_vals)),
-    )
+    return shoulder, hip, torso
 
 
 def _backswing_frame_range(
@@ -163,7 +164,7 @@ def _backswing_frame_range(
 
 def _shoulder_peak_frame(
     keypoints: np.ndarray,
-    baseline_sh: float,
+    baseline_sh: float | None,
     *,
     swing_start: int,
     search_end: int,
@@ -171,12 +172,12 @@ def _shoulder_peak_frame(
     """B5 · 挥杆窗内肩线角 delta 最大帧（用于与 wrist top 对照）。"""
     lo = max(0, swing_start)
     hi = min(len(keypoints) - 1, search_end)
-    if hi < lo:
+    if hi < lo or baseline_sh is None:
         return None
     best_frame: int | None = None
     best_delta = -1.0
-    for f in range(lo, hi + 1):
-        delta = _norm_angle_delta(_shoulder_line_angle(keypoints[f]), baseline_sh)
+    for f, angle in _valid_angles(keypoints, range(lo, hi + 1), _shoulder_line_angle):
+        delta = _angle_delta(angle, baseline_sh)
         if delta > best_delta:
             best_delta = delta
             best_frame = f
@@ -194,20 +195,20 @@ def _rotation_aggregate(
     *,
     backswing_frames: range,
     top_frame: int,
-    baseline: float,
-    angle_fn,
+    baseline: float | None,
+    angle_fn: Callable[[np.ndarray], float],
     prefer_backswing_max_only: bool = False,
 ) -> float | None:
     """估计器 A 核心：backswing max 与 top±5 median 取较大值（A5）。
 
     B5：腕 top 与肩转峰值帧差 >8 时仅用 backswing max（忽略 wrist-top 窗口）。
     """
-    backswing_deltas: list[float] = []
-    for f in backswing_frames:
-        if f < 0 or f >= len(keypoints):
-            continue
-        ang = angle_fn(keypoints[f])
-        backswing_deltas.append(_norm_angle_delta(ang, baseline))
+    if baseline is None:
+        return None
+    backswing_deltas = [
+        _angle_delta(ang, baseline)
+        for _, ang in _valid_angles(keypoints, backswing_frames, angle_fn)
+    ]
     if not backswing_deltas:
         return None
 
@@ -217,10 +218,10 @@ def _rotation_aggregate(
 
     top_lo = max(0, top_frame - TOP_WINDOW_RADIUS)
     top_hi = min(len(keypoints) - 1, top_frame + TOP_WINDOW_RADIUS)
-    top_deltas: list[float] = []
-    for f in range(top_lo, top_hi + 1):
-        ang = angle_fn(keypoints[f])
-        top_deltas.append(_norm_angle_delta(ang, baseline))
+    top_deltas = [
+        _angle_delta(ang, baseline)
+        for _, ang in _valid_angles(keypoints, range(top_lo, top_hi + 1), angle_fn)
+    ]
     if not top_deltas:
         return max_backswing
 
@@ -231,7 +232,7 @@ def _rotation_aggregate(
 def _estimator_a_shoulder(
     keypoints: np.ndarray,
     phases: PhaseSegmentResult,
-    baseline_sh: float,
+    baseline_sh: float | None,
     frames: range,
     *,
     prefer_backswing_max_only: bool = False,
@@ -249,25 +250,17 @@ def _estimator_a_shoulder(
 def _estimator_b_torso(
     keypoints: np.ndarray,
     phases: PhaseSegmentResult,
-    baseline_torso: float,
+    baseline_torso: float | None,
     frames: range,
 ) -> float | None:
     """估计器 B · 胸廓朝向相对 setup 的最大变化（度）。"""
-    deltas: list[float] = []
-    for f in frames:
-        if f < 0 or f >= len(keypoints):
-            continue
-        ang = _torso_angle_deg(keypoints[f])
-        deltas.append(_norm_angle_delta(ang, baseline_torso))
-    if not deltas:
-        return None
-    top_lo = max(0, phases.top_frame - TOP_WINDOW_RADIUS)
-    top_hi = min(len(keypoints) - 1, phases.top_frame + TOP_WINDOW_RADIUS)
-    top_deltas = [
-        _norm_angle_delta(_torso_angle_deg(keypoints[f]), baseline_torso)
-        for f in range(top_lo, top_hi + 1)
-    ]
-    return float(max(max(deltas), float(np.median(top_deltas)) if top_deltas else 0.0))
+    return _rotation_aggregate(
+        keypoints,
+        backswing_frames=frames,
+        top_frame=phases.top_frame,
+        baseline=baseline_torso,
+        angle_fn=_torso_angle_deg,
+    )
 
 
 def _estimator_c_min(existing_features: dict[str, float] | None) -> float | None:
@@ -426,8 +419,24 @@ def compute_rotation_track(
     visibility: np.ndarray | None = None,
     camera_angle: CameraAngleLike = None,
     existing_features: dict[str, float] | None = None,
+    depth_pose: PoseResult | None = None,
 ) -> RotationTrackResult:
-    """三估计器 + 融合；DTL 下旋转维为 None。"""
+    """正面优先测量世界坐标转角。证据不足沿用投影融合，侧拍不测。"""
+    # 侧拍肩线投影趋近一个点，峰值帧没有可比性，不能用它判定顶点错位。
+    if camera_angle == "down_the_line":
+        return RotationTrackResult(None, None, None, 0.0, None, None, None)
+    if camera_angle == "face_on" and depth_pose is not None and depth_pose.num_frames == len(keypoints):
+        from app.pipeline.rotation_depth import measure_world_turn
+
+        measured = measure_world_turn(depth_pose, phases, base_confidence=BASE_CONFIDENCE)
+        if measured is not None:
+            shoulder, hip, confidence = measured
+            if SHOULDER_ROT_MIN_SANE <= shoulder <= SHOULDER_ROT_MAX_SANE:
+                shoulder, hip, x_factor = _apply_x_factor_sanity(shoulder, hip)
+                if x_factor is not None:
+                    return RotationTrackResult(
+                        shoulder, hip, x_factor, confidence, None, None, None, source="world"
+                    )
     baselines = _setup_baseline_angles(keypoints, phases)
     if baselines is None:
         return RotationTrackResult(
@@ -519,6 +528,7 @@ def apply_rotation_track(
     visibility: np.ndarray | None = None,
     camera_angle: CameraAngleLike = None,
     track_result_out: list[RotationTrackResult] | None = None,
+    depth_pose: PoseResult | None = None,
 ) -> dict[str, float]:
     """用融合旋转结果覆盖 features；可选回传 ``RotationTrackResult``。"""
     result = compute_rotation_track(
@@ -527,6 +537,7 @@ def apply_rotation_track(
         visibility=visibility,
         camera_angle=camera_angle,
         existing_features=features,
+        depth_pose=depth_pose,
     )
     if track_result_out is not None:
         track_result_out.append(result)

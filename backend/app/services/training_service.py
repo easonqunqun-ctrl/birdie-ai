@@ -37,6 +37,8 @@ from app.models.analysis import AnalysisIssue, SwingAnalysis
 from app.models.training import Drill, PracticeLog, TrainingPlan, TrainingTask
 from app.models.user import User
 from app.schemas.training import TrainingTaskItem
+from app.services.issue_visibility import is_visible_issue
+from app.services.scoring_narrative import is_low_trust
 from app.services.training.issue_category import category_for_issue
 
 # 每次分析至多生成几个任务（issues 去重后截断）
@@ -124,7 +126,7 @@ async def _resolve_drill_ids_for_issues(
     def _key(it: dict) -> int:
         return -sev_weight.get(it.get("severity", "low"), 1)
 
-    sorted_issues = sorted(issues, key=_key)
+    sorted_issues = sorted(filter(is_visible_issue, issues), key=_key)
 
     picked: list[str] = []
     seen: set[str] = set()
@@ -419,11 +421,13 @@ async def add_analysis_to_weekly_plan(
     issues_dicts = [
         {"type": it.issue_type, "severity": it.severity}
         for it in issue_rows
+        if is_visible_issue(it)
     ]
     if not issues_dicts:
-        # 一次"完美"挥杆的兜底：没有 issue → 没有要练的动作；前端按 NOOP 处理
+        needs_retake = bool(issue_rows) or is_low_trust(analysis.analysis_confidence, analysis.quality_warnings)
         raise BadRequestError(
-            code=40015, message="本次分析没有需要重点练习的问题"
+            code=40015,
+            message="本次画面不足以确定练习重点，请重新拍摄" if needs_retake else "本次分析没有需要重点练习的问题",
         )
 
     plan = await generate_or_update_weekly(

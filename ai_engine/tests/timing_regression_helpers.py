@@ -9,7 +9,6 @@ from app.pipeline.multi_swing import segment_phases_with_multi_swing
 from app.pipeline.phases import PhaseSegmentResult
 from app.pipeline.pose import estimate_poses
 from app.pipeline.pose_denoise import denoise_pose_result
-from app.pipeline.pose_refine import refine_pose_result
 from app.pipeline.preprocess import PreprocessResult, preprocess_video
 from app.pipeline.preprocess_v2 import preprocess_video_v2
 
@@ -48,9 +47,7 @@ def phase_timing_deltas_sec(
 
 def phases_from_preprocessed(pre: PreprocessResult) -> PhaseSegmentResult:
     """preprocess 产物 → pose → phases（与 analyze 主链一致，不含 rotation/scoring）。"""
-    pose_result = refine_pose_result(
-        denoise_pose_result(estimate_poses(pre.normalized_video_path))
-    )
+    pose_result = denoise_pose_result(estimate_poses(pre.normalized_video_path))
     phases, _, _ = segment_phases_with_multi_swing(pose_result)
     return phases
 

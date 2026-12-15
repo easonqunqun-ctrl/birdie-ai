@@ -76,6 +76,7 @@ htmlcov/
 .tox/
 venv/
 .venv/
+/ai_engine/.venv-macos/
 env/
 ENV/
 pip-log.txt

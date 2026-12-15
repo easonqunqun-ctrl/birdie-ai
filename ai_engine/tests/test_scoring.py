@@ -139,7 +139,7 @@ def test_score_all_phases_threads_club_category() -> None:
 def test_score_phase_camera_angle_threads_to_ideal() -> None:
     """W22 待办 #3：score_phase 收 camera_angle → top 阶段 ideal 走机位维。
 
-    top_wrist_position 仅 dtl override(0.15,0.38)、V1 ideal 更宽；取 value=0.5
+    top_wrist_position 仅 dtl override(0.12,0.42)、V1 ideal 更宽；取 value=0.5
     （V1 区间内、dtl 区间外）→ dtl 与默认 top 阶段分不同。
     """
     features = {"top_wrist_position": 0.5}

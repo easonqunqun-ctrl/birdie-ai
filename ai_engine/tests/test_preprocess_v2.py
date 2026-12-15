@@ -26,6 +26,7 @@ from app.pipeline.preprocess_v2 import (
     SUPPORTED_CODECS,
     _parse_ffprobe_json,
     _validate_codec,
+    target_fps_for_probe,
 )
 import json
 
@@ -152,6 +153,14 @@ def _ffprobe_json(
             },
         }
     )
+
+
+@pytest.mark.parametrize("fps,expected", [
+    ("24/1", 30), ("25/1", 30), ("30000/1001", 30), ("30/1", 30),
+    ("48/1", 60), ("60000/1001", 60), ("120/1", 60), ("0/1", 60),
+])
+def test_reader_avoids_doubling_standard_rate_frames(fps, expected):
+    assert target_fps_for_probe(_parse_ffprobe_json(_ffprobe_json(fps=fps))) == expected
 
 
 def test_parse_ffprobe_basic_h264():

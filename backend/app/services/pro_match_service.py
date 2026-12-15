@@ -17,17 +17,9 @@ from app.core.logging import get_logger
 from app.models.analysis import SwingAnalysis
 from app.models.pro_library import ProPlayer, ProSwingClip, UserProMatchHistory
 from app.services import pro_library_service
+from app.services.scoring_narrative import PHASE_ORDER, measured_phase_score
 
 logger = get_logger("pro_match")
-
-STANDARD_PHASES: tuple[str, ...] = (
-    "setup",
-    "takeaway",
-    "top",
-    "downswing",
-    "impact",
-    "follow_through",
-)
 
 CAMERA_ANGLE_BONUS = 15.0
 OVERALL_WEIGHT = 0.45
@@ -55,27 +47,16 @@ def _quantize_score(value: float) -> Decimal:
     return Decimal(str(value)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
 
-def _phase_score_value(raw: object) -> float | None:
-    """V1 报告 phase_scores 为数值；V2 为 ``{label, score, is_weakest}`` 对象。"""
-    if raw is None:
-        return None
-    if isinstance(raw, (int, float)):
-        return float(raw)
-    if isinstance(raw, dict):
-        score = raw.get("score")
-        if isinstance(score, (int, float)):
-            return float(score)
-    return None
-
-
 def _phase_average(phase_scores: dict | None) -> float | None:
     if not phase_scores:
         return None
-    vals = [
-        v
-        for k in STANDARD_PHASES
-        if k in phase_scores and (v := _phase_score_value(phase_scores[k])) is not None
-    ]
+    vals = []
+    for phase in PHASE_ORDER:
+        # 早期报告以 takeaway 表示上杆，同一阶段只算一次。
+        key = "takeaway" if phase == "backswing" and phase not in phase_scores else phase
+        score = measured_phase_score(phase_scores.get(key))
+        if score is not None:
+            vals.append(score)
     if not vals:
         return None
     return sum(vals) / len(vals)

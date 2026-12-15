@@ -140,6 +140,8 @@ export interface UserUpdateRequest {
 
 /* ==================== 挥杆分析 ==================== */
 export interface PhaseScore {
+  /** 缺省沿用历史分数；显式 false 时 score 只是兼容占位。 */
+  is_measured?: boolean
   score: number
   label: string
   is_weakest?: boolean

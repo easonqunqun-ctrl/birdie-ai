@@ -152,9 +152,10 @@ export interface PosterInput {
   /** 综合分（0-100）；可为空（脱敏后没分）→ 走「保存」兜底 */
   overallScore: number | null
   scoreLevel: AnalysisScoreLevel | null
-  /** 6D 阶段分；顺序与 PHASE_ORDER 一致 */
+  lowTrust?: boolean
+  /** 实测阶段分，顺序与 PHASE_ORDER 一致 */
   phaseScores: number[]
-  /** 6D 标签（站位 / 上杆 / ...） */
+  /** 与阶段分对应的标签 */
   phaseLabels: string[]
   /** 球杆中文标签（"7 号铁" 等） */
   clubLabel: string
@@ -170,6 +171,16 @@ export interface PosterInput {
   analysisConfidence?: number | null
   /** P2-W11：仅 v2 时在海报上展示可信度条 */
   engineVersion?: 'v1' | 'v2' | null
+}
+
+/** 低可信时两种海报都保留参考分，避免重新推算球技等级。 */
+export function posterRating(
+  input: Pick<PosterInput, 'scoreLevel' | 'overallScore' | 'lowTrust'>,
+  labels: Record<AnalysisScoreLevel, string>,
+) {
+  const level = input.lowTrust ? null : input.scoreLevel ?? deriveLevel(input.overallScore)
+  const text = input.lowTrust ? '仅供参考' : level ? labels[level] : null
+  return { accent: levelColor(level), text }
 }
 
 /** 截断中文/英文 label，避免标签溢出 Canvas */

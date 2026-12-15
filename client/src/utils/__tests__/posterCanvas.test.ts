@@ -194,7 +194,7 @@ describe('drawPoster · 兜底场景', () => {
     const ctx = createMockCtx()
     const res = drawPoster(ctx, { ...baseInput, topIssues: [] })
     expect(res.issuesDrawn).toBe(0)
-    expect(fillTexts(ctx.calls)).toEqual(expect.arrayContaining(['暂未识别到突出问题，继续保持！']))
+    expect(fillTexts(ctx.calls)).toEqual(expect.arrayContaining(['本次分享暂无可展示的问题']))
   })
 
   it('phaseScores 为空数组时雷达图骨架仍绘制', () => {
@@ -235,4 +235,11 @@ describe('formatScore', () => {
   ])('分数 %s → "%s"', (input, expected) => {
     expect(formatScore(input as number | null | undefined)).toBe(expected)
   })
+})
+
+test('低可信海报显示仅供参考', () => {
+  const ctx = createMockCtx()
+  const result = drawPoster(ctx, { ...baseInput, lowTrust: true })
+  expect(result.levelText).toBe('仅供参考')
+  expect(fillTexts(ctx.calls)).toContain('仅供参考')
 })

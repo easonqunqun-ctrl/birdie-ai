@@ -248,7 +248,7 @@ const ProComparePage: FC = () => {
 
         {userAxes.length > 0 && proAxes.length > 0 && (
           <View className='pro-compare__section pro-compare__section--chart'>
-            <Text className='pro-compare__section-title'>六维雷达叠加</Text>
+            <Text className='pro-compare__section-title'>实测阶段雷达对比</Text>
             {proReferenceOnly && (
               <Text className='pro-compare__section-hint'>
                 职业镜头暂无分阶段明细，虚线为综合分参考基线
@@ -281,7 +281,7 @@ const ProComparePage: FC = () => {
                   <Text className='pro-compare__phase-cell pro-compare__phase-cell--label'>
                     {row.label}
                   </Text>
-                  <Text className='pro-compare__phase-cell'>{row.userScore ?? '—'}</Text>
+                  <Text className='pro-compare__phase-cell'>{row.userScore ?? '未测得'}</Text>
                   <Text className='pro-compare__phase-cell'>{row.proScore ?? '—'}</Text>
                   <Text
                     className={[

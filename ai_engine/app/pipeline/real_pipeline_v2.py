@@ -35,7 +35,7 @@ from app.pipeline.camera_angle import (
     angle_engine_warnings,
     attach_declared,
     detect_camera_angle,
-    summarize_pose_for_angle,
+    summarize_pose_result_for_angle,
 )
 from app.pipeline.confidence import (
     analysis_tier,
@@ -51,20 +51,21 @@ from app.pipeline.diagnose import (
     MIN_DISPLAY_CONFIDENCE,
 )
 from app.pipeline.engine_warnings import EngineWarning, serialize_engine_warnings
+from app.pipeline.features import balance_window_frames
+from app.pipeline.score_trust import confidence_warnings, supported_confidences
+from app.pipeline.handedness import lead_arm_indices, lead_leg_indices
 from app.pipeline.phases import PhaseSegmentResult
 from app.pipeline.pose import (
     LANDMARK_LEFT_ANKLE,
-    LANDMARK_LEFT_ELBOW,
     LANDMARK_LEFT_HIP,
-    LANDMARK_LEFT_KNEE,
     LANDMARK_LEFT_SHOULDER,
     LANDMARK_LEFT_WRIST,
     LANDMARK_NOSE,
     LANDMARK_RIGHT_ANKLE,
-    LANDMARK_RIGHT_ELBOW,
     LANDMARK_RIGHT_HIP,
-    LANDMARK_RIGHT_KNEE,
     LANDMARK_RIGHT_SHOULDER,
+    LANDMARK_RIGHT_WRIST,
+    MOTION_REFERENCE_FPS,
 )
 from app.pipeline.rule_engine import (
     LOCALES_DIR,
@@ -118,7 +119,7 @@ def _severity_label(ratio: float) -> str:
 
 
 def _keyframe_timestamp(
-    res: RuleResult, phases: PhaseSegmentResult | None
+    res: RuleResult, phases: PhaseSegmentResult | None, *, use_observed_timing: bool = False
 ) -> float | None:
     """根据 ``phase_anchor`` 从 ``PhaseSegmentResult`` 计算关键帧秒数。
 
@@ -127,7 +128,16 @@ def _keyframe_timestamp(
     """
     if phases is None or phases.fps <= 0:
         return None
-    anchor = res.phase_anchor
+    if use_observed_timing and res.type == "casting":
+        # 反推 feat_wrist_release_timing 记录的首个前臂转向帧。
+        timing = res.payload.get("wrist_release_timing")
+        duration = phases.impact_frame - phases.top_frame
+        if timing is None or not 0 < timing <= 1 or duration <= 0:
+            return None
+        frame = phases.top_frame + max(1, round(timing * duration))
+        return round(frame / phases.fps, 2)
+    # 肩髋启动顺序来自下杆窗口，不能定位到击球瞬间。
+    anchor = "downswing" if res.type == "over_the_top" else res.phase_anchor
     if anchor == "top":
         frame = phases.top_frame
     elif anchor == "impact":
@@ -146,11 +156,12 @@ def _build_issue_from_rule_result(
     *,
     fallback_name: str | None = None,
     phases: PhaseSegmentResult | None = None,
+    use_observed_timing: bool = False,
 ) -> DiagnosedIssue:
     """RuleResult → DiagnosedIssue（沿用 V1 schema，便于 main.py 直接组装）。"""
-    name = fallback_name or render_i18n_key(
-        res.display_name_key, res.payload, locale_dict=locale
-    )
+    name = fallback_name
+    if not name or res.display_name_key in locale:
+        name = render_i18n_key(res.display_name_key, res.payload, locale_dict=locale)
     from app.pipeline.rotation_issue_copy import (
         ROTATION_ISSUE_TYPES,
         render_rotation_issue_description,
@@ -162,16 +173,62 @@ def _build_issue_from_rule_result(
         )
     else:
         summary_key = res.display_name_key.replace(".title", ".summary")
-        description = render_i18n_key(summary_key, res.payload, locale_dict=locale)
+        payload = res.payload
+        if res.type == "over_the_top" and "downswing_sequence" in payload:
+            # 指标保留有符号的等效帧差，文案中「早」已经表达了方向。
+            frames = abs(payload["downswing_sequence"])
+            payload = {**payload, "downswing_sequence": frames, "sequence_ms": frames * 1000 / MOTION_REFERENCE_FPS}
+        description = render_i18n_key(summary_key, payload, locale_dict=locale)
     return DiagnosedIssue(
         type=res.type,
         name=name,
         severity=_severity_label(res.severity),
         description=description,
         confidence=res.confidence,
-        key_frame_timestamp=_keyframe_timestamp(res, phases),
+        key_frame_timestamp=_keyframe_timestamp(res, phases, use_observed_timing=use_observed_timing),
         metrics=dict(res.payload),
     )
+
+
+# 当前特征没有跟进肘角、目标线、下杆重心或顶点脊柱倾斜方向。
+_UNSUPPORTED_V2_ISSUES = frozenset(
+    {"chicken_wing", "open_stance", "sway_lead", "reverse_spine"}
+)
+_PROFILED_DIAGNOSIS_FEATURES = frozenset(
+    {
+        "shoulder_rotation_top",
+        "x_factor",
+        "spine_angle_impact_delta",
+        "wrist_release_timing",
+        "head_lateral_shift",
+        "finish_balance",
+        "downswing_sequence",
+    }
+)
+
+
+def _rule_has_evidence(
+    rule: Rule,
+    features: dict[str, float],
+    camera_angle: str | None,
+    club_category: str | None,
+) -> bool:
+    """保留 YAML 触发阈值，但不把计分理想区间内的信号当作纠错依据。"""
+    if rule.name in _UNSUPPORTED_V2_ISSUES:
+        return False
+    if camera_angle is None or club_category is None:
+        return True
+    from app.pipeline.score_profiles import resolve_ideal
+
+    # 多条件规则需要每项都支持诊断，且应在互斥前排除，避免压掉有效单项。
+    for condition in rule.conditions:
+        feature = condition.feature
+        if feature not in _PROFILED_DIAGNOSIS_FEATURES or feature not in features:
+            continue
+        low, high = resolve_ideal(feature, camera_angle, club_category)  # type: ignore[arg-type]
+        if low <= features[feature] <= high:
+            return False
+    return True
 
 
 def diagnose_v2(
@@ -179,16 +236,19 @@ def diagnose_v2(
     phases: PhaseSegmentResult | None = None,
     *,
     camera_angle: str | None = None,
+    club_category: str | None = None,
     min_confidence: float = MIN_DISPLAY_CONFIDENCE,
     max_issues: int = MAX_ISSUES,
     engine: RuleEngine | None = None,
     locale: dict[str, str] | None = None,
     confidences: dict[str, float] | None = None,
+    feature_confidences: dict[str, float] | None = None,
     guard_warnings_out: list[str] | None = None,
 ) -> list[DiagnosedIssue]:
     """V2 诊断主入口：YAML 规则 + i18n locale → DiagnosedIssue。
 
     - ``camera_angle`` 非空时，关联特征在该机位不可测的规则直接跳过（避免 DTL 误报转肩不足等）
+    - 同时提供机位和 ``club_category`` 时，诊断与计分使用相同的理想区间
     - ``confidences`` 缺省时所有规则置 1.0
     - ``phases`` 用于按 ``phase_anchor`` 填 ``key_frame_timestamp``
     """
@@ -197,12 +257,27 @@ def diagnose_v2(
         issue_measurability,
     )
 
-    rules_engine = engine or RuleEngine(rules=_get_rules())
+    rules = engine.rules if engine is not None else _get_rules()
+    supported = [r for r in rules if _rule_has_evidence(r, features, camera_angle, club_category)]
+    if engine is None:
+        rules_engine = RuleEngine(rules=supported)
+    elif len(supported) < len(rules):
+        rules_engine = RuleEngine(rules=supported, engine_version=engine.engine_version)
+    else:
+        rules_engine = engine
     loc = locale if locale is not None else _get_locale()
+    # 共用文案的覆盖仅在 V2 生效，不改缓存及调用者的词典。
+    loc = {**loc, **{k.removeprefix("v2."): v for k, v in loc.items() if k.startswith("v2.")}}
     rules_by_name = {r.name: r for r in rules_engine.rules}
 
     rule_confs = confidences or {r.name: 1.0 for r in rules_engine.rules}
-    results = rules_engine.diagnose(features, confidences=rule_confs)
+    # 隐藏项保留在本人报告中，但不能在规则互斥或条数限制时挤掉可见项。
+    deferred = set()
+    if feature_confidences is not None:
+        for rule in supported:
+            if rule.conditions and issue_tier(_rule_confidence(rule, features, feature_confidences)) == "hidden":
+                deferred.add(rule.name)
+    results = rules_engine.diagnose(features, confidences=rule_confs, deferred=deferred)
 
     issues: list[DiagnosedIssue] = []
     for res in results:
@@ -216,7 +291,8 @@ def diagnose_v2(
         except KeyError:
             fallback = None
         issue = _build_issue_from_rule_result(
-            res, loc, fallback_name=fallback, phases=phases
+            res, loc, fallback_name=fallback, phases=phases,
+            use_observed_timing=club_category is not None,
         )
         if issue.confidence < min_confidence:
             continue
@@ -225,7 +301,7 @@ def diagnose_v2(
     from app.pipeline.diagnose import finalize_diagnose_issues
 
     finalized, guard_warnings = finalize_diagnose_issues(
-        issues, features, camera_angle=camera_angle, max_issues=max_issues
+        issues, features, camera_angle=camera_angle, max_issues=max_issues, deferred=deferred
     )
     if guard_warnings_out is not None:
         guard_warnings_out.extend(guard_warnings)
@@ -258,19 +334,11 @@ _STATIC_FEATURE_LANDMARKS: dict[str, list[int]] = {
         LANDMARK_LEFT_SHOULDER, LANDMARK_RIGHT_SHOULDER,
         LANDMARK_LEFT_HIP, LANDMARK_RIGHT_HIP,
     ],
-    "knee_flexion_setup": [
-        LANDMARK_LEFT_HIP, LANDMARK_RIGHT_HIP,
-        LANDMARK_LEFT_KNEE, LANDMARK_RIGHT_KNEE,
-        LANDMARK_LEFT_ANKLE, LANDMARK_RIGHT_ANKLE,
-    ],
     "shoulder_rotation_top": [LANDMARK_LEFT_SHOULDER, LANDMARK_RIGHT_SHOULDER],
     "hip_rotation_top": [LANDMARK_LEFT_HIP, LANDMARK_RIGHT_HIP],
     "x_factor": [
         LANDMARK_LEFT_SHOULDER, LANDMARK_RIGHT_SHOULDER,
         LANDMARK_LEFT_HIP, LANDMARK_RIGHT_HIP,
-    ],
-    "left_arm_straightness": [
-        LANDMARK_LEFT_SHOULDER, LANDMARK_LEFT_ELBOW, LANDMARK_LEFT_WRIST,
     ],
     "downswing_sequence": [
         LANDMARK_LEFT_SHOULDER, LANDMARK_RIGHT_SHOULDER,
@@ -292,18 +360,17 @@ def _lead_landmark_indices(
 
     返回 None 表示该特征不依赖手别（应去 ``_STATIC_FEATURE_LANDMARKS`` 查）。
     """
-    lead_wrist = phases.lead_wrist_idx
-    lead_shoulder = phases.lead_shoulder_idx
-    # 对侧肘 idx：lead_wrist=15→LEFT_ELBOW=13；lead_wrist=16→RIGHT_ELBOW=14
-    lead_elbow = (
-        LANDMARK_LEFT_ELBOW if lead_wrist == LANDMARK_LEFT_WRIST else LANDMARK_RIGHT_ELBOW
-    )
+    lead_shoulder, lead_elbow, lead_wrist = lead_arm_indices(phases)
+    if feature_name == "left_arm_straightness":
+        return [lead_shoulder, lead_elbow, lead_wrist]
+    if feature_name == "knee_flexion_setup":
+        return list(lead_leg_indices(phases))
     if feature_name == "top_wrist_position":
-        return [LANDMARK_NOSE, lead_wrist, lead_shoulder]
+        return [LANDMARK_NOSE, lead_wrist]
     if feature_name in ("wrist_release_angle", "wrist_release_timing"):
         return [lead_wrist, lead_elbow]
     if feature_name == "tempo_ratio":
-        return [lead_wrist]
+        return [LANDMARK_LEFT_WRIST, LANDMARK_RIGHT_WRIST]
     if feature_name == "finish_height":
         return [lead_wrist, lead_shoulder]
     return None
@@ -329,7 +396,7 @@ def _feature_phase_frames(
     - 阶段区间特征 → start_frame..end_frame 闭区间
     - 跨阶段对比特征 → 两侧 key_frame 各取 window 后拼接
     - 全程特征 → swing_start..swing_end
-    - finish_balance → follow_through 最后 10 帧
+    - finish_balance → follow_through 最后约三分之一秒
     """
     if num_frames <= 0:
         return []
@@ -359,8 +426,10 @@ def _feature_phase_frames(
         return _range(phases.top_frame, phases.impact_frame)
     if feature_name == "spine_angle_impact_delta":
         return _window(phs["setup"].key_frame) + _window(phases.impact_frame)
-    if feature_name in ("head_lateral_shift", "tempo_ratio"):
-        return _range(phases.swing_start, phases.swing_end)
+    if feature_name == "head_lateral_shift":
+        return _range(phs["setup"].key_frame, phases.top_frame)
+    if feature_name == "tempo_ratio":
+        return _range(phases.swing_start, phases.impact_frame)
     if feature_name == "finish_height":
         ft = phs.get("follow_through")
         return _window(ft.key_frame) if ft else []
@@ -368,7 +437,7 @@ def _feature_phase_frames(
         ft = phs.get("follow_through")
         if ft is None:
             return []
-        tail_start = max(ft.start_frame, ft.end_frame - 9)
+        tail_start = max(ft.start_frame, ft.end_frame - balance_window_frames(phases.fps) + 1)
         return _range(tail_start, ft.end_frame)
     # 未识别特征：保守取整个 swing 区间
     return _range(phases.swing_start, phases.swing_end)
@@ -398,7 +467,9 @@ def _visibility_sub_for_feature(
     for f in frames:
         if f < 0 or f >= pose.num_frames:
             continue
-        sub.append([float(vis[f, lm]) for lm in landmarks])
+        row = [float(vis[f, lm]) for lm in landmarks] if pose.valid_mask[f] else [0.0] * len(landmarks)
+        # 分段可用任一可见腕，不能把同一逻辑用于测量指定侧前臂的动作。
+        sub.append([max(row)] if feature_name == "tempo_ratio" else row)
     return sub
 
 
@@ -475,6 +546,21 @@ def _issue_threshold_distance(
 # ============================================================
 
 
+def _rule_confidence(rule: Rule, features: dict[str, float], confidences: dict[str, float]) -> float:
+    """排序和最终诊断分级使用相同的证据，缺失的特征不能由全身平均值代替。"""
+    return issue_confidence(
+        [confidences.get(c.feature, 0.0) for c in rule.conditions],
+        threshold_distance=_issue_threshold_distance(rule, features),
+    )
+
+
+def _context_angle(ctx) -> CameraAngleResult | None:
+    """只在没有传入选中挥杆的机位时兼容旧调用。"""
+    return getattr(ctx, "angle_result", None) or _maybe_detect_angle(
+        ctx.pose_result, declared_camera_angle=getattr(ctx, "declared_camera_angle", None)
+    )
+
+
 def _enrich_v2(result: AnalyzeResult, ctx) -> None:
     """P2-W9 ENG-D · V2 enrichment hook（**精算版**）：三层 confidence + engine_warnings.
 
@@ -494,12 +580,10 @@ def _enrich_v2(result: AnalyzeResult, ctx) -> None:
             **issue 偏离阈值越远，confidence 越高；临界值贴近时分档自动降到 leaning/hidden**。
 
     Layer 3 (analysis_confidence)
-        与 W7 一致：``compute_analysis_confidence``，喂入 Layer 1 精算后的
-        ``feature_confidences``（feat_avg 因此更"诚实"）。camera_angle_offset_deg
-        仍 None（待 M7-04 落地后补）。
+        复用计分特征置信度和准备姿势机位，避免整片重新估算。
 
     engine_warnings
-        W8 已落地：probe + fallback 由 ``run_real_analysis_v2`` 合并；本 hook 不动。
+        追加机位警告，probe + fallback 由 ``run_real_analysis_v2`` 合并。
     """
     pose = ctx.pose_result
     phases = ctx.phases
@@ -507,8 +591,11 @@ def _enrich_v2(result: AnalyzeResult, ctx) -> None:
 
     # Layer 1 — feature_confidences（精算）
     feature_confs: dict[str, float] = {}
-    feature_names = list(ctx.features.keys())
-    for name in feature_names:
+    supplied = getattr(ctx, "feature_confidences", None)
+    for name in ctx.features:
+        if supplied is not None:
+            feature_confs[name] = supplied.get(name, 0.0)
+            continue
         sub = _visibility_sub_for_feature(pose, phases, name)
         if sub:
             conf = feature_confidence(sub)
@@ -521,7 +608,8 @@ def _enrich_v2(result: AnalyzeResult, ctx) -> None:
     # Layer 2 — 每 issue confidence + tier（精算 td）
     rules = _get_rules()
     rules_by_name = {r.name: r for r in rules}
-    declared_angle = getattr(ctx, "declared_camera_angle", None)
+    angle_result = _context_angle(ctx)
+    effective_angle = angle_result.effective_angle if angle_result is not None else ctx.declared_camera_angle
     from app.pipeline.feature_measurability import (
         MIN_MEASURABILITY_TO_SCORE,
         issue_measurability,
@@ -533,40 +621,28 @@ def _enrich_v2(result: AnalyzeResult, ctx) -> None:
             # V1-only issue（不在 YAML 表）：用 mean_vis 兜底，没有 td 可算
             conf = mean_vis
         else:
-            feats_for_issue = [
-                feature_confs.get(c.feature, mean_vis) for c in rule.conditions
-            ]
-            td = _issue_threshold_distance(rule, ctx.features)
-            conf = issue_confidence(feats_for_issue, threshold_distance=td)
+            conf = _rule_confidence(rule, ctx.features, feature_confs)
         issue.confidence = round(conf, 3)
         issue.confidence_tier = issue_tier(conf)
         if rule is not None and rule.conditions:
             feat_names = [c.feature for c in rule.conditions]
-            if issue_measurability(feat_names, declared_angle) < MIN_MEASURABILITY_TO_SCORE:
+            if issue_measurability(feat_names, effective_angle) < MIN_MEASURABILITY_TO_SCORE:
                 issue.confidence_tier = "hidden"
                 issue.confidence = min(issue.confidence or 0.0, 0.45)
 
-    # P2-W12-2 · 机位独立标尺：M7-04 已落地（camera_angle.py），把 offset_deg 真正
-    # 喂给 compute_analysis_confidence；>15° 偏角 angle_penalty=0.6（confidence.py
-    # ANGLE_PENALTY_BAD），让"偏角太大的低质量视频"在 analysis_confidence 上真被惩罚。
-    # 同时把 angle_engine_warnings 追加到 result.engine_warnings，让客户端能看到
-    # 「camera_angle_large_offset / camera_angle_mismatch」具体原因。
-    # P2-W13-B：传 ctx.declared_camera_angle 让 attach_declared 计算 mismatch
-    # （用户声明 face_on 但 detected dtl 时追加 camera_angle_mismatch warning）
-    angle_result = _maybe_detect_angle(
-        pose, declared_camera_angle=getattr(ctx, "declared_camera_angle", None)
-    )
+    # 置信度、偏角警告和实际计分必须使用同一次机位判断。
     camera_offset = angle_result.offset_deg if angle_result is not None else None
     angle_warns = angle_engine_warnings(angle_result) if angle_result is not None else []
 
-    # Layer 3 — analysis_confidence（用精算后的 feature_confs + 机位 offset 惩罚）
+    # 仅机位允许测量的维度参与整片可信度。报告照常保留完整明细。
+    supported = supported_confidences(feature_confs, effective_angle)
     ac = compute_analysis_confidence(
         mean_visibility=mean_vis,
-        quality_warnings=ctx.quality_warnings,
+        quality_warnings=confidence_warnings(ctx.quality_warnings, effective_angle),
         camera_angle_offset_deg=camera_offset,
-        feature_confidences=feature_confs,
+        feature_confidences=supported,
     )
-    result.analysis_confidence = round(ac, 3)
+    result.analysis_confidence = round(ac, 3) if supported else 0.0
     result.feature_confidences = feature_confs
 
     # angle warnings 与 run_real_analysis_v2 末尾合并的 probe + fallback warnings
@@ -609,38 +685,15 @@ def _enrich_v2(result: AnalyzeResult, ctx) -> None:
     )
 
 
-def _summarize_pose_for_angle(pose) -> object | None:  # _PoseSummary 是私有类型，故 object
-    """P2-W12-2 · 从 PoseResult 聚合机位检测所需的 6 个关键点几何摘要.
-
-    策略：
-    - 只用 valid 帧（``pose.valid_mask=True``）的均值，避开漏检帧引入噪声
-    - 6 个 landmark：左右肩 / 左右髋 / 鼻（头部代理）的 x,y
-    - ``valid_frame_ratio`` 直接走 ``pose.valid_frame_ratio``（已是 0-1）
-
-    返回 ``None`` 表示输入不可用（无有效帧），调用方跳过 angle 注入。
-    """
-    if pose is None or pose.num_frames == 0 or pose.valid_mask.sum() == 0:
+def _summarize_pose_for_angle(pose):
+    """兼容缺少准备窗口的旧上下文。全零占位不能当作重合的左右肩。"""
+    summary = summarize_pose_result_for_angle(pose)
+    if summary is not None and (
+        summary.left_shoulder_x == summary.right_shoulder_x
+        and summary.left_hip_x == summary.right_hip_x
+    ):
         return None
-    kp = pose.keypoints  # (F, 33, 3)
-    mask = pose.valid_mask
-    try:
-        valid = kp[mask]  # (V, 33, 3)
-        left_shoulder = valid[:, LANDMARK_LEFT_SHOULDER]
-        right_shoulder = valid[:, LANDMARK_RIGHT_SHOULDER]
-        left_hip = valid[:, LANDMARK_LEFT_HIP]
-        right_hip = valid[:, LANDMARK_RIGHT_HIP]
-        nose = valid[:, LANDMARK_NOSE]
-    except Exception:  # noqa: BLE001 - 关键点维度异常时直接放弃 angle 注入
-        return None
-    return summarize_pose_for_angle(
-        left_shoulder_x=float(left_shoulder[:, 0].mean()),
-        right_shoulder_x=float(right_shoulder[:, 0].mean()),
-        left_hip_x=float(left_hip[:, 0].mean()),
-        right_hip_x=float(right_hip[:, 0].mean()),
-        head_x=float(nose[:, 0].mean()),
-        head_y=float(nose[:, 1].mean()),
-        valid_frame_ratio=float(pose.valid_frame_ratio),
-    )
+    return summary
 
 
 def _maybe_detect_angle(
@@ -724,13 +777,12 @@ def _enrich_v2_fallback(result: AnalyzeResult, ctx) -> None:
     pose = ctx.pose_result
     mean_vis = float(pose.mean_confidence) if pose.num_frames > 0 else 0.0
     # W13-B：fallback 路径也传 declared_camera_angle 让 mismatch warning 生成
-    angle_result = _maybe_detect_angle(
-        pose, declared_camera_angle=getattr(ctx, "declared_camera_angle", None)
-    )
+    angle_result = _context_angle(ctx)
     camera_offset = angle_result.offset_deg if angle_result is not None else None
+    effective_angle = angle_result.effective_angle if angle_result is not None else ctx.declared_camera_angle
     ac = compute_analysis_confidence(
         mean_visibility=mean_vis,
-        quality_warnings=ctx.quality_warnings,
+        quality_warnings=confidence_warnings(ctx.quality_warnings, effective_angle),
         camera_angle_offset_deg=camera_offset,
         feature_confidences=None,  # 没精算，feat_avg=1.0 不惩罚
     )
@@ -790,7 +842,6 @@ async def run_real_analysis_v2(req: AnalyzeRequest) -> AnalyzeResult:
     # 探测失败静默返回 []，绝不影响主分析（metrics 仍记数，便于线上观察）。
     probe_warnings = _probe_video_warnings(req.video_url)
 
-    from app.config import settings
     from app.pipeline.preprocess_router import should_use_preprocess_v2
 
     use_v2_reader = should_use_preprocess_v2(engine_version="v2")

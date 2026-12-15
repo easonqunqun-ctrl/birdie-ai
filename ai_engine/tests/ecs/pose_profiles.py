@@ -153,9 +153,10 @@ def _blend_keyframe(
     return out
 
 
-def _build_ideal_keypoints() -> np.ndarray:
+def _build_ideal_keypoints(*, top: np.ndarray | None = None) -> np.ndarray:
     setup = _setup_keyframe()
-    top = _top_keyframe()
+    if top is None:
+        top = _top_keyframe()
     impact = _impact_keyframe()
     finish = _finish_keyframe()
 
@@ -205,6 +206,18 @@ def build_pose_profile(profile: str) -> PoseResult:
     """profile 名与 manifest.pose_profile 对齐。"""
     if profile == "ideal_swing":
         return _pose_from_keypoints(_build_ideal_keypoints())
+
+    if profile in {"isolated_under_rotation", "isolated_steep_shoulder"}:
+        # 分别验证转肩不足与肩髋差过小，避免两个标签同时命中后被矛盾保护清除。
+        top = _top_keyframe()
+        if profile == "isolated_under_rotation":
+            # 肩线约 56°，髋线约 22°，肩髋差在正常范围。
+            top[LANDMARK_RIGHT_SHOULDER, :2] = (0.44, 0.46)
+        else:
+            # 肩线约 84°，髋线约 72°，肩髋差约 12°。
+            top[LANDMARK_RIGHT_SHOULDER, :2] = (0.34, 0.48)
+            top[LANDMARK_RIGHT_HIP, :2] = (0.43, 0.51)
+        return _pose_from_keypoints(_build_ideal_keypoints(top=top))
 
     if profile == "amateur_solid":
         keypoints = _build_ideal_keypoints().copy()

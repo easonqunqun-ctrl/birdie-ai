@@ -22,7 +22,9 @@ import { analysisService } from '@/services/analysisService'
 import { shareService } from '@/services/shareService'
 import { describePageLoadFailure } from '@/services/request'
 import { useUserStore } from '@/store/userStore'
-import { PHASE_LABEL, PHASE_ORDER } from '@/constants/phaseLabels'
+import { reportConfidence, reportNeedsRetake } from '@/utils/trustLabel'
+import { buildUserRadarAxes } from '@/utils/phaseScores'
+import { groupIssuesByConfidence } from '@/utils/issueConfidenceGroup'
 import { CAMERA_ANGLE_LABEL, CLUB_TYPE_LABEL } from '@/types/analysis'
 import type { AnalysisReportResponse } from '@/types/analysis'
 import type { CameraAngle, ClubType } from '@/types/api'
@@ -214,9 +216,10 @@ const PosterPage: FC = () => {
 
       const wxaImage = await loadImageToCanvas(canvas, wxaCodeUrl)
 
-      const phaseScores = PHASE_ORDER.map((k) => report.phase_scores?.[k]?.score ?? 0)
-      const phaseLabels = PHASE_ORDER.map((k) => PHASE_LABEL[k])
-      const topIssues = (report.issues || []).slice(0, 3).map((i) => i.name)
+      const axes = buildUserRadarAxes(report)
+      const phaseScores = axes.map((axis) => axis.score)
+      const phaseLabels = axes.map((axis) => axis.label)
+      const topIssues = groupIssuesByConfidence(report.issues).confident.slice(0, 3).map((i) => i.name)
 
       const posterInput = {
         overallScore: report.overall_score ?? null,
@@ -230,7 +233,8 @@ const PosterPage: FC = () => {
         wxaCodeUrl: wxaCodeUrl || null,
         topIssues,
         engineVersion: report.engine_version ?? null,
-        analysisConfidence: report.analysis_confidence ?? null,
+        analysisConfidence: reportConfidence(report),
+        lowTrust: reportNeedsRetake(report),
       }
 
       if (variant === 'timeline') {
@@ -300,7 +304,7 @@ const PosterPage: FC = () => {
     const clubLabel = report
       ? CLUB_TYPE_LABEL[report.club_type as ClubType] || '挥杆'
       : '挥杆'
-    const title = score
+    const title = score && !reportNeedsRetake(report)
       ? `我的${clubLabel}挥杆打了 ${score} 分，你来挑战一下？`
       : '我用领翼golf分析了挥杆，你来看看'
     return {
@@ -315,7 +319,7 @@ const PosterPage: FC = () => {
     const clubLabel = report
       ? CLUB_TYPE_LABEL[report.club_type as ClubType] || '挥杆'
       : '挥杆'
-    const title = score
+    const title = score && !reportNeedsRetake(report)
       ? `我的${clubLabel}挥杆 ${score} 分 · 领翼golf`
       : '领翼golf 挥杆 AI 分析报告'
     return {

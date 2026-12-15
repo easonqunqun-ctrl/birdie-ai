@@ -10,7 +10,6 @@ from __future__ import annotations
 import pytest
 
 from app.integrations import probe as probe_mod  # P2-W14-D · 抽出去后实际入口在这
-from app.pipeline import real_pipeline_v2 as rp2_mod  # 仍保留：metrics / EngineWarning 路径
 from app.pipeline.preprocess_v2 import _ProbeInfoExtended
 from app.pipeline.real_pipeline_v2 import _probe_video_warnings  # thin re-export
 
@@ -148,15 +147,22 @@ def test_probe_no_slowmo_no_warning(monkeypatch):
 # ---------- fps ----------
 
 
-def test_probe_fps_30_emits_downsampled_relative_to_v2_target_60(monkeypatch):
-    """fps_raw=30 vs TARGET_FPS_V2=60 → fps_upsampled（30 < 60）."""
+@pytest.mark.parametrize("fps", [29.67, 29.97, 30.0])
+def test_probe_ordinary_fps_does_not_claim_upsampling(monkeypatch, fps):
     monkeypatch.setattr(
-        probe_mod, "_ffprobe_extended", lambda _: _probe(codec="h264", fps_raw=30.0)
+        probe_mod, "_ffprobe_extended", lambda _: _probe(codec="h264", fps_raw=fps)
     )
     warnings = _probe_video_warnings("https://example.com/v.mp4")
     codes = {w.code for w in warnings}
-    assert "fps_upsampled" in codes
+    assert "fps_upsampled" not in codes
     assert "fps_downsampled" not in codes
+
+
+def test_probe_24fps_reports_actual_30fps_target(monkeypatch):
+    monkeypatch.setattr(probe_mod, "_ffprobe_extended", lambda _: _probe(fps_raw=24.0))
+    warnings = _probe_video_warnings("https://example.com/v.mp4")
+    (change,) = [w for w in warnings if w.code == "fps_upsampled"]
+    assert "30fps" in change.detail
 
 
 def test_probe_fps_120_emits_downsampled(monkeypatch):
@@ -303,7 +309,7 @@ def test_run_real_analysis_v2_merges_probe_warnings_into_result(monkeypatch):
         probe_mod, "_ffprobe_extended", lambda _: _probe(codec="hevc", has_audio=True)
     )
 
-    async def _fake_v1(req, *, diagnose_fn=None, enrichment_fn=None, club_aware_scoring=False):
+    async def _fake_v1(req, *, diagnose_fn=None, enrichment_fn=None, club_aware_scoring=False, use_preprocess_v2=False):
         return AnalyzeResult(
             analysis_id=req.analysis_id,
             status="completed",
@@ -401,7 +407,7 @@ def test_run_real_analysis_v2_appends_fallback_when_v2_resources_missing(
     )
     from app.pipeline.real_pipeline import PipelineCtx
 
-    async def _fake_v1(req, *, diagnose_fn=None, enrichment_fn=None, club_aware_scoring=False):
+    async def _fake_v1(req, *, diagnose_fn=None, enrichment_fn=None, club_aware_scoring=False, use_preprocess_v2=False):
         result = AnalyzeResult(
             analysis_id=req.analysis_id,
             status="completed",

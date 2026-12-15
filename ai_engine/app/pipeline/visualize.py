@@ -177,13 +177,15 @@ def skeleton_playback_fps_ok(probe: VideoStreamProbe | None) -> bool:
 
 
 def _pose_connections() -> list[tuple[int, int]]:
-    """MediaPipe 自带的 POSE_CONNECTIONS（35 条边）。
-
-    放在函数里延迟 import：mediapipe 导入约 1.5s，不应在模块顶部 import。
-    """
-    import mediapipe as mp
-
-    return list(mp.solutions.pose.POSE_CONNECTIONS)
+    """标准 33 点骨架。已有坐标时绘图无需重新加载姿态推理库。"""
+    # 鼻、双眼与双耳，嘴角，双肩和髋部。
+    edges = [(0, 1), (1, 2), (2, 3), (3, 7), (0, 4), (4, 5), (5, 6), (6, 8), (9, 10), (11, 12), (23, 24)]
+    # 左右肢体的编号交错排列，右侧比左侧大 1。
+    left = [
+        (11, 13), (13, 15), (15, 17), (15, 19), (15, 21), (17, 19),
+        (11, 23), (23, 25), (25, 27), (27, 29), (29, 31), (27, 31),
+    ]
+    return edges + left + [(a + 1, b + 1) for a, b in left]
 
 
 def _draw_pose_on_frame(
@@ -267,12 +269,7 @@ def render_skeleton_video(
         log.warning("cv2_invalid_resolution", extra={"width": width, "height": height})
         return None
 
-    try:
-        connections = _pose_connections()
-    except Exception as exc:
-        cap.release()
-        log.warning("pose_connections_unavailable", extra={"error": str(exc)})
-        return None
+    connections = _pose_connections()
 
     # ffmpeg 子进程：从 stdin 吃 raw BGR24 → libx264 yuv420p mp4
     # `-vf "pad..."` 让宽高都成偶数（libx264 要求），用 BGR 反推时偶尔会差 1 像素

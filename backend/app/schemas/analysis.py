@@ -4,7 +4,7 @@ import math
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 # ==================== 通用枚举（字符串 Literal 保留给 Pydantic 做校验） ====================
 CameraAngle = Literal["face_on", "down_the_line"]
@@ -152,6 +152,14 @@ class PhaseScore(BaseModel):
     score: int = Field(..., ge=0, le=100)
     label: str
     is_weakest: bool = False
+    is_measured: bool = Field(default=True, description="缺测阶段保留 50 分占位，不参与比较")
+
+    @model_validator(mode="after")
+    def normalize_unmeasured(self) -> "PhaseScore":
+        if not self.is_measured:
+            self.score = 50
+            self.is_weakest = False
+        return self
 
 
 class PhaseWindow(BaseModel):

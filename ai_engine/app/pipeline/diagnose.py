@@ -494,6 +494,7 @@ def finalize_diagnose_issues(
     *,
     camera_angle: str | None = None,
     max_issues: int = MAX_ISSUES,
+    deferred: set[str] | None = None,
 ) -> tuple[list[DiagnosedIssue], list[str]]:
     """P2-M7-R1 · V1/V2 共用：DTL 旋转过滤 + 矛盾对合并 + 严重度排序。
 
@@ -505,24 +506,24 @@ def finalize_diagnose_issues(
     guard_warnings: list[str] = []
     if camera_angle == "down_the_line":
         issues = [i for i in issues if i.type not in ROTATION_ISSUE_TYPES]
-    issues, contradicted = _apply_diagnose_guards(issues, features)
+    deferred = deferred or set()
+    issues, contradicted = _apply_diagnose_guards(issues, features, deferred=deferred)
     if contradicted and WARN_ROTATION_SANITY not in guard_warnings:
         guard_warnings.append(WARN_ROTATION_SANITY)
     severity_order = {"high": 0, "medium": 1, "low": 2}
-    issues.sort(key=lambda x: (severity_order[x.severity], -x.confidence))
+    issues.sort(key=lambda x: (x.type in deferred, severity_order[x.severity], -x.confidence))
     return issues[:max_issues], guard_warnings
 
 
 def _apply_diagnose_guards(
-    issues: list[DiagnosedIssue], features: dict[str, float]
+    issues: list[DiagnosedIssue], features: dict[str, float], *, deferred: set[str]
 ) -> tuple[list[DiagnosedIssue], bool]:
     """P2-M7-R1 · 矛盾旋转 issue 合并丢弃。返回 (过滤后, 是否发生矛盾合并)。"""
     types = {i.type for i in issues}
     drop: set[str] = set()
-    if "under_rotation" in types and "steep_shoulder" in types:
-        drop |= {"under_rotation", "steep_shoulder"}
-    if "flat_shoulder" in types and "over_rotation" in types:
-        drop |= {"flat_shoulder", "over_rotation"}
+    for pair in ({"under_rotation", "steep_shoulder"}, {"flat_shoulder", "over_rotation"}):
+        if pair <= types:
+            drop |= (pair & deferred) or pair
     if not drop:
         return issues, False
     return [i for i in issues if i.type not in drop], True

@@ -19,7 +19,9 @@ from app.pipeline.pose import (
     LANDMARK_RIGHT_HIP,
     LANDMARK_RIGHT_SHOULDER,
     LANDMARK_RIGHT_WRIST,
+    MOTION_REFERENCE_FPS,
     PoseResult,
+    motion_interval_frames,
 )
 
 # kickoff B1
@@ -40,14 +42,6 @@ _BONE_SEGMENTS: tuple[tuple[int, int, tuple[int, ...]], ...] = (
     (LANDMARK_LEFT_SHOULDER, LANDMARK_RIGHT_SHOULDER, (LANDMARK_LEFT_SHOULDER, LANDMARK_RIGHT_SHOULDER)),
     (LANDMARK_LEFT_HIP, LANDMARK_RIGHT_HIP, (LANDMARK_LEFT_HIP, LANDMARK_RIGHT_HIP)),
 )
-
-
-def _dist2d(a: np.ndarray, b: np.ndarray) -> float:
-    return float(np.linalg.norm(a[:2] - b[:2]))
-
-
-def _segment_width(keypoints: np.ndarray, left: int, right: int) -> float:
-    return _dist2d(keypoints[left, :2], keypoints[right, :2])
 
 
 class _OneEuroFilter:
@@ -93,22 +87,23 @@ class _OneEuroFilter:
 def apply_bone_length_visibility_penalty(
     keypoints: np.ndarray,
     visibility: np.ndarray,
+    *,
+    fps: float = MOTION_REFERENCE_FPS,
 ) -> np.ndarray:
-    """帧间骨长 spike 降权（检测单帧跳变，非 sustained DTL 投影变化）。"""
+    """对相邻帧或约 1/30 秒内的投影宽度突变降权，同一帧只扣一次。"""
     out = visibility.astype(np.float32, copy=True)
     n = len(keypoints)
     if n < 2:
         return out
 
-    for f in range(1, n):
-        prev_kp = keypoints[f - 1]
-        cur_kp = keypoints[f]
-        for left, right, landmarks in _BONE_SEGMENTS:
-            w_prev = _segment_width(prev_kp, left, right)
-            w_cur = _segment_width(cur_kp, left, right)
-            if w_prev > 1e-5 and abs(w_cur - w_prev) / w_prev > BONE_LENGTH_DEVIATION_RATIO:
-                for lm in landmarks:
-                    out[f, lm] *= BONE_PENALTY_FACTOR
+    for left, right, landmarks in _BONE_SEGMENTS:
+        widths = np.linalg.norm(keypoints[:, left, :2] - keypoints[:, right, :2], axis=1)
+        changed = np.zeros(n, dtype=bool)
+        for step in {1, motion_interval_frames(fps)}:
+            prev = widths[:-step]
+            changed[step:] |= (prev > 1e-5) & (np.abs(widths[step:] - prev) > BONE_LENGTH_DEVIATION_RATIO * prev)
+        for lm in landmarks:
+            out[changed, lm] *= BONE_PENALTY_FACTOR
     return out
 
 
@@ -146,5 +141,6 @@ def refine_pose_result(pose: PoseResult) -> PoseResult:
         visibility=vis,
         valid_mask=pose.valid_mask.copy(),
         num_frames=pose.num_frames,
+        world_keypoints=pose.world_keypoints,
         fps=pose.fps,
     )

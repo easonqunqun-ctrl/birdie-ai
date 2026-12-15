@@ -23,10 +23,13 @@ from app.pipeline.phases import (
     SWING_END_IDLE_FRAMES,
     PhaseSegmentResult,
     _choose_lead_side,
+    _event_frames,
+    _visible_wrist_y,
     _wrist_speed,
+    _wrist_turns,
     segment_phases,
 )
-from app.pipeline.pose import PoseResult
+from app.pipeline.pose import MOTION_REFERENCE_FPS, PoseResult
 
 log = logging.getLogger("ai_engine.multi_swing")
 
@@ -39,6 +42,13 @@ PRACTICE_SPEED_RATIO = 0.55
 PRACTICE_FOLLOW_RATIO = 0.30
 # 候选时长过短（秒）→ 噪声段（常被误标试挥且 UI 显示 0:00–0:00），丢弃
 MIN_CANDIDATE_DURATION_SEC = 0.6
+# 至少三个不同的帧间速度有可见手腕支撑，单帧跳点最多影响相邻两次位移。
+MIN_VISIBLE_MOTION_FRAMES = 3
+
+
+def _min_candidate_frames(fps: float, min_duration_sec: float = MIN_CANDIDATE_DURATION_SEC) -> int:
+    rate = float(fps) if fps and fps > 1e-6 else 30.0
+    return max(MIN_SWING_FRAMES, int(min_duration_sec * rate))
 
 
 def filter_short_candidates(
@@ -48,8 +58,7 @@ def filter_short_candidates(
     min_duration_sec: float = MIN_CANDIDATE_DURATION_SEC,
 ) -> list[SwingCandidate]:
     """丢掉时长不足的伪段（find_swing_windows 的帧下限在高 fps 下仍可能 < 0.6s）。"""
-    rate = float(fps) if fps and fps > 1e-6 else 30.0
-    min_frames = max(MIN_SWING_FRAMES, int(min_duration_sec * rate))
+    min_frames = _min_candidate_frames(fps, min_duration_sec)
     return [c for c in candidates if (c.end_frame - c.start_frame) >= min_frames]
 
 
@@ -131,9 +140,35 @@ def merge_intr_swing_split_windows(
     return merged
 
 
+def _join_top_holds(
+    windows: list[tuple[int, int]], y: np.ndarray, fps: float
+) -> list[tuple[int, int]]:
+    """只连接停在高位的上杆和紧随的下杆。回到准备姿势或已完成一挥时保留分界。"""
+    merged = []
+    for start, end in windows:
+        if merged:
+            prev, stop = merged[-1]
+            hold = y[stop : start + 1]
+            if len(hold) <= round(1.5 * fps) and np.isfinite(hold).mean() >= 0.8:
+                high = float(np.nanmedian(hold))
+                rise = y[prev] - high
+                if (
+                    rise >= 0.08
+                    and np.nanmax(hold) - np.nanmin(hold) <= 0.25 * rise
+                    and _wrist_turns(y, prev, stop, fps) is None
+                ):
+                    turns = _wrist_turns(y, prev, end, fps)
+                    if turns and stop - round(0.15 * fps) <= turns[0] < start + round(0.15 * fps) and turns[1] > start:
+                        merged[-1] = (prev, end)
+                        continue
+        merged.append((start, end))
+    return merged
+
+
 def _analyze_window(
     speeds: np.ndarray,
-    keypoints: np.ndarray,
+    pose: PoseResult,
+    wrist_y: np.ndarray,
     window: tuple[int, int],
     lead_wrist_idx: int,
     global_peak: float,
@@ -142,17 +177,10 @@ def _analyze_window(
     seg_speeds = speeds[start : end + 1]
     peak = float(np.max(seg_speeds))
 
-    wrist_y = keypoints[start : end + 1, lead_wrist_idx, 1]
-    top_rel = int(np.argmin(wrist_y))
-    top_frame = start + top_rel
-    top_frame = max(start + 1, min(top_frame, end - 2))
-
-    post_top = speeds[top_frame : end + 1]
-    if len(post_top) > 0:
-        impact_frame = top_frame + int(np.argmax(post_top))
-    else:
-        impact_frame = min(top_frame + 1, end)
-    impact_frame = max(top_frame + 1, min(impact_frame, end))
+    # 候选与最终分段按同一杆选腕，保留全片统一的峰速标尺用于试挥比较。
+    _, wrist, _ = _choose_lead_side(pose, window)
+    timing_speeds = speeds if wrist == lead_wrist_idx else _wrist_speed(pose, wrist)
+    top_frame, impact_frame = _event_frames(pose, timing_speeds, wrist, start, end, wrist_y)
 
     backswing_len = max(1, top_frame - start)
     follow_len = max(0, end - impact_frame)
@@ -176,36 +204,53 @@ def _analyze_window(
     )
 
 
-def detect_swing_candidates(pose: PoseResult) -> list[SwingCandidate]:
-    """检测视频中全部挥杆候选段。"""
-    keypoints = pose.keypoints
-    valid_mask = pose.valid_mask
-    _, lead_wrist_idx, _ = _choose_lead_side(keypoints, valid_mask)
-    speeds = _wrist_speed(keypoints, valid_mask, lead_wrist_idx)
+def _detect_with_fallback(
+    pose: PoseResult,
+) -> tuple[list[SwingCandidate], tuple[int, int] | None]:
+    """预览和正式分析共用检测结果。时长不足时，只在同一个有效窗口内回退。"""
+    _, lead_wrist_idx, _ = _choose_lead_side(pose)
+    speeds = _wrist_speed(pose, lead_wrist_idx)
 
-    windows = merge_intr_swing_split_windows(find_swing_windows(speeds))
+    # 短暂遮挡可能把上杆切成不足 0.5 秒的前半段。先分别核实运动，再合并检查时长。
+    fps = float(pose.fps or MOTION_REFERENCE_FPS)
+    scale = fps / MOTION_REFERENCE_FPS
+    gap_frames = max(1, round(SWING_END_IDLE_FRAMES * scale))
+    active = speeds > MIN_MOTION_SPEED
+    supported = [
+        (start, end)
+        for start, end in find_swing_windows(speeds, min_frames=0, gap_frames=gap_frames)
+        if active[start : end + 1].sum() >= MIN_VISIBLE_MOTION_FRAMES
+    ]
+    if not supported:
+        return [], None
+
+    wrist_y = _visible_wrist_y(pose)
+    windows = merge_intr_swing_split_windows(
+        supported, min_inter_swing_idle=max(1, round(MIN_INTER_SWING_IDLE_FRAMES * scale)),
+    )
+    merged = _join_top_holds(windows, wrist_y, fps)
+    min_duration = _min_candidate_frames(fps)
+    windows = [(start, end) for start, end in merged if end - start >= min_duration]
     if not windows:
-        return []
-
+        # 高帧率下单杆可能满足分段帧数而未达候选时长。不能把相隔很远的跳点拼成一杆。
+        start, end = max(merged, key=lambda w: w[1] - w[0])
+        return [], (start, end) if end - start >= MIN_SWING_FRAMES else None
     peaks = [float(np.max(speeds[s : e + 1])) for s, e in windows]
     global_peak = max(peaks)
 
     candidates = [
-        _analyze_window(speeds, keypoints, w, lead_wrist_idx, global_peak) for w in windows
+        _analyze_window(speeds, pose, wrist_y, w, lead_wrist_idx, global_peak) for w in windows
     ]
-    fps = float(getattr(pose, "fps", 0) or 0) or 30.0
-    before = len(candidates)
-    candidates = filter_short_candidates(candidates, fps)
-    if before != len(candidates):
-        log.info(
-            "multi_swing_dropped_short",
-            extra={"before": before, "after": len(candidates), "fps": fps},
-        )
     log.info(
         "multi_swing_detected",
         extra={"count": len(candidates), "practice": sum(c.is_practice for c in candidates)},
     )
-    return candidates
+    return candidates, None
+
+
+def detect_swing_candidates(pose: PoseResult) -> list[SwingCandidate]:
+    """检测视频中全部挥杆候选段。"""
+    return _detect_with_fallback(pose)[0]
 
 
 def default_swing_index(candidates: list[SwingCandidate]) -> int:
@@ -258,9 +303,14 @@ def segment_phases_with_multi_swing(
     Returns:
         (phases, all_candidates, selected_index)
     """
-    candidates = detect_swing_candidates(pose)
+    candidates, fallback = _detect_with_fallback(pose)
     if not candidates:
-        phases = segment_phases(pose)
+        if fallback is None and pose.num_frames >= MIN_SWING_FRAMES:
+            raise NoSwingError(
+                "缺少可见手腕的连续运动证据",
+                user_message="未检测到明显挥杆动作，请确保动作完整",
+            )
+        phases = segment_phases(pose, swing_window=fallback)
         return phases, [], 0
 
     idx, chosen = resolve_swing_selection(candidates, selected_swing_index)

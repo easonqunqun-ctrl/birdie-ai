@@ -11,6 +11,7 @@ import {
   axisLabelAnchor,
   deriveLevel,
   levelColor,
+  posterRating,
   radarPoint,
   truncateLabel,
 } from '../posterLayout'
@@ -39,6 +40,13 @@ describe('posterLayout · deriveLevel 兜底', () => {
   ])('分数 %s → %s', (score, expected) => {
     expect(deriveLevel(score)).toBe(expected)
   })
+})
+
+test('低可信时隐藏已给定的等级，也不从分数推导等级', () => {
+  const labels = { excellent: '优秀', great: '很好', good: '好', fair: '一般', needs_improvement: '待改进' }
+  for (const scoreLevel of ['excellent', null] as const) {
+    expect(posterRating({ scoreLevel, overallScore: 99, lowTrust: true }, labels).text).toBe('仅供参考')
+  }
 })
 
 describe('posterLayout · levelColor', () => {

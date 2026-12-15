@@ -8,7 +8,7 @@
   `M7_VIDEO_READER_V2_ENABLED=true` 时切换调用，灰度框架走 P2-M7-14。
 - 新增能力：
   * FR-1 HEVC / VP9 容器识别（ffprobe 读 codec_name + container_format_name）
-  * FR-2 24/30/60/120/240 fps → 统一 **60fps** 时间轴（慢动作走 nominal_fps）
+  * FR-2 普通帧率视频 → 30fps，高帧率和慢动作 → 60fps（慢动作走 nominal_fps）
   * FR-3 10-bit HDR → sRGB（zscale tonemap 链 hable）
   * FR-4 慢动作元数据（mov edit list + tags）
   * FR-5 短边 720 / 1080 分层（按 docs/05 §2.2 设备矩阵决策）
@@ -38,19 +38,20 @@ from app.pipeline.preprocess import (
     MAX_FRAME_LOSS_RATIO,
     MIN_CLARITY_SCORE,
     MIN_DURATION_SEC,
+    TARGET_FPS,
     PreprocessResult,
     _materialize_input,
     _require_binary,
     _scan_quality,
     composite_quality_score,
-    enforce_quality_gates,
 )
 
 # ============================================================
 # V2 归一化目标（kickoff §2.4）
 # ============================================================
 
-TARGET_FPS_V2 = 60  # vs V1 的 30
+TARGET_FPS_V2 = 60  # 高帧率及慢动作
+FPS_TOLERANCE = 0.5
 TARGET_SHORT_SIDE_V2_DEFAULT = 720  # 老机型
 TARGET_SHORT_SIDE_V2_FLAGSHIP = 1080  # 旗舰机型（docs/05 §2.2 矩阵就位后切换）
 TARGET_VCODEC_V2 = "libx264"
@@ -111,6 +112,13 @@ class _ProbeInfoExtended:
     is_10bit: bool = False  # pix_fmt 含 10le
 
 
+def target_fps_for_probe(probe: _ProbeInfoExtended) -> int:
+    """低帧率原片沿用上传预判的时间轴。重复输入同一画面会改变姿态跟踪器状态。"""
+    if not probe.is_slowmo and 0 < probe.fps_raw <= TARGET_FPS + FPS_TOLERANCE:
+        return TARGET_FPS
+    return TARGET_FPS_V2
+
+
 @dataclass
 class PreprocessResultV2(PreprocessResult):
     """V2 预处理产物。继承 V1 全部字段，扩展 codec / 色彩 / 慢动作元数据。"""
@@ -143,7 +151,7 @@ def preprocess_video_v2(
     """V2 视频读取主入口。
 
     与 V1 差异：
-    - TARGET_FPS = 60（V1 = 30）
+    - 依原片选择 30 或 60 fps
     - 慢动作走 nominal_fps 还原真实时间轴
     - HEVC / VP9 自动解码；HDR → sRGB tonemap
     - 音频保留（FR-6）
@@ -210,13 +218,14 @@ def preprocess_video_v2(
             EngineWarning(code="decoded_vp9", level="info", detail="codec=vp9")
         )
 
-    if probe.fps_raw > 0 and probe.fps_raw != TARGET_FPS_V2:
-        code = "fps_upsampled" if probe.fps_raw < TARGET_FPS_V2 else "fps_downsampled"
+    target_fps = target_fps_for_probe(probe)
+    if probe.fps_raw > 0 and abs(probe.fps_raw - target_fps) > FPS_TOLERANCE:
+        code = "fps_upsampled" if probe.fps_raw < target_fps else "fps_downsampled"
         engine_warnings.append(
             EngineWarning(
                 code=code,
                 level="info",
-                detail=f"{probe.fps_raw:.1f}fps → {TARGET_FPS_V2}fps",
+                detail=f"{probe.fps_raw:.1f}fps → {target_fps}fps",
             )
         )
 
@@ -254,6 +263,8 @@ def preprocess_video_v2(
         frame_loss_ratio=stats.frame_loss_ratio,
         quality_score=quality_score,
         low_clarity_frame_ratio=stats.low_clarity_frame_ratio,
+        side_padding=stats.side_padding,
+        mirror_for_pose=stats.mirror_for_pose,
         codec_name=probe.codec_name,
         pix_fmt_input=probe.pix_fmt,
         is_hdr_input=probe.is_hdr,
@@ -443,13 +454,13 @@ def _ffmpeg_normalize_v2(
     target_short_side: int,
     engine_warnings: list[EngineWarning],
 ) -> None:
-    """V2 ffmpeg 归一化：60fps / yuv420p / HDR tonemap / 音频保留。
+    """V2 ffmpeg 归一化：30 或 60 fps / yuv420p / HDR tonemap / 音频保留。
 
     filter 链构造（按 probe 内容动态拼）：
     - 短边缩放（V1 复用同样的 even-pixel 处理）
     - HDR → zscale tonemap hable → bt709
     - 慢动作时间轴还原：`setpts=PTS*nominal_fps/fps_raw`
-    - 最终 `-r {TARGET_FPS_V2}` + `-pix_fmt yuv420p`
+    - 最终 `-r` 依原片探测结果选择 + `-pix_fmt yuv420p`
     """
     _require_binary("ffmpeg")
 
@@ -485,7 +496,7 @@ def _ffmpeg_normalize_v2(
         "-vf",
         vf_chain,
         "-r",
-        str(TARGET_FPS_V2),
+        str(target_fps_for_probe(probe)),
         "-c:v",
         TARGET_VCODEC_V2,
         "-pix_fmt",

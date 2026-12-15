@@ -236,3 +236,30 @@ def test_b5_top_mismatch_lowers_confidence_vs_aligned_top() -> None:
     assert WARN_TOP_FRAME_MISMATCH in misaligned.quality_warnings
     assert WARN_TOP_FRAME_MISMATCH not in aligned.quality_warnings
     assert misaligned.rotation_confidence < aligned.rotation_confidence
+
+
+def test_rotation_track_ignores_blank_frames_and_wraps_setup_angles() -> None:
+    # 准备位在 ±180° 附近轻微抖动。上杆约 40°，中间掉帧不能制造旋转峰值。
+    angles = [179.0, -179.0] * 3 + [140.0] * 14
+    kp = np.stack([_frame_with_shoulder_angle(angle) for angle in angles])
+    kp[8] = 0.0
+    result = compute_rotation_track(kp, _fake_phases(top_frame=12), camera_angle="face_on")
+    assert result.estimator_a is not None
+    assert abs(result.estimator_a - 40.0) < 0.01
+    assert result.hip_rotation_top == 0.0
+
+
+def test_rotation_track_omits_unmeasured_signals() -> None:
+    phases = _fake_phases(top_frame=12)
+    kp = np.stack([_frame_with_shoulder_angle(0.0 if f <= 5 else 45.0) for f in range(20)])
+    kp[:6, LANDMARK_RIGHT_HIP] = kp[:6, LANDMARK_LEFT_HIP]
+    result = compute_rotation_track(kp, phases, camera_angle="face_on")
+    assert result.hip_rotation_top is None
+    assert result.x_factor is None
+    assert result.shoulder_rotation_top is not None
+    assert abs(result.shoulder_rotation_top - 45.0) < 0.01
+
+    kp[6:] = 0.0
+    assert compute_rotation_track(kp, phases, camera_angle="face_on").as_feature_dict() == {}
+    kp[:] = 0.0
+    assert compute_rotation_track(kp, phases, camera_angle="face_on").as_feature_dict() == {}

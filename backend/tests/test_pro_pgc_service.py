@@ -54,7 +54,7 @@ def test_build_pgc_llm_messages_includes_annotation_and_analysis() -> None:
         club_type="iron_7",
         video_url="https://x/u.mp4",
         overall_score=80,
-        phase_scores={"setup": {"score": 78}},
+        phase_scores={"setup": {"score": 78}, "backswing": {"score": 50, "is_measured": False}},
     )
     messages = pgc_svc.build_pgc_llm_messages(
         clip=clip,
@@ -67,6 +67,14 @@ def test_build_pgc_llm_messages_includes_annotation_and_analysis() -> None:
     assert "Demo" in user_content
     assert "击球稳定" in user_content
     assert "用户报告摘要" in user_content
+    assert "setup=78" in user_content
+    assert "backswing=" not in user_content
+    analysis.analysis_confidence = 0.0
+    low_trust = pgc_svc.build_pgc_llm_messages(
+        clip=clip, player=player, annotations=[ann], analysis=analysis
+    )[1]["content"]
+    assert "setup=" not in low_trust
+    assert "重拍" in low_trust
 
 
 @pytest.mark.asyncio

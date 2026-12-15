@@ -46,3 +46,22 @@ const TIER_MINI_LABEL: Record<TrustTier, string> = {
 export function formatTrustMiniLabel(confidence: number | null | undefined): string {
   return TIER_MINI_LABEL[resolveTrustTier(confidence)]
 }
+
+/** V1 的 1.0 是兼容默认值。若有低可信警告，则不再同时声称高可信。 */
+type ReportTrust = {
+  engine_version?: 'v1' | 'v2' | null
+  analysis_confidence?: number | null
+  quality_warnings?: string[] | null
+}
+
+export function reportNeedsRetake(report?: ReportTrust | null): boolean {
+  return !!report?.quality_warnings?.includes('score_low_trust') || shouldRecommendRetake(reportConfidence(report))
+}
+
+export function reportConfidence(report?: ReportTrust | null): number | null {
+  if (report?.engine_version !== 'v2') return null
+  const value = report.analysis_confidence
+  if (value == null || !Number.isFinite(value) || value < 0 || value > 1) return null
+  if (report.quality_warnings?.includes('score_low_trust') && !shouldRecommendRetake(value)) return null
+  return value
+}

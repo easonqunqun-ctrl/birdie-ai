@@ -46,6 +46,18 @@ log = logging.getLogger("ai_engine.pose")
 # MediaPipe Pose 输出固定 33 个关键点
 NUM_LANDMARKS = 33
 
+# 全挥杆时序与速度阈值采用同一个时间基准。
+MOTION_REFERENCE_FPS = 30.0
+
+
+def motion_interval_frames(fps: float) -> int:
+    """约 1/30 秒对应的相邻帧间隔数。"""
+    return max(1, round(fps / MOTION_REFERENCE_FPS))
+
+
+# 鼻尖居中。左右眼各 3 点，耳、嘴角及肩至脚趾均成对排列。
+_MIRROR_INDICES = np.array([0, 4, 5, 6, 1, 2, 3, *np.arange(7, NUM_LANDMARKS).reshape(-1, 2)[:, ::-1].ravel()])
+
 # 关键点索引常量（方便 T2 特征层引用）
 LANDMARK_NOSE = 0
 LANDMARK_LEFT_SHOULDER = 11
@@ -82,6 +94,7 @@ class PoseResult:
         visibility: shape=(F, 33)；每个关键点的可见度 [0, 1]，越大越可信
         valid_mask: shape=(F,)；该帧是否通过"平均 visibility ≥ 阈值"检验
         num_frames / fps: 元信息
+        world_keypoints: 与视频帧对齐的世界坐标。缺失行用 NaN，仅供转体估计。
     """
 
     keypoints: np.ndarray  # (F, 33, 3) float32
@@ -89,6 +102,7 @@ class PoseResult:
     valid_mask: np.ndarray  # (F,) bool
     num_frames: int
     fps: float
+    world_keypoints: np.ndarray | None = None
 
     @property
     def valid_frame_ratio(self) -> float:
@@ -109,6 +123,8 @@ class PoseResult:
 def estimate_poses(
     video_path: Path | str,
     *,
+    side_padding: int = 0,
+    mirror_for_pose: bool = False,
     model_complexity: int = 1,
     min_detection_confidence: float = 0.5,
     min_tracking_confidence: float = 0.5,
@@ -119,6 +135,8 @@ def estimate_poses(
 
     Args:
         video_path: 已经归一化（30fps / ≤720p）的视频路径
+        side_padding: 全帧扫描确认的左右等宽黑边，单位为单侧像素
+        mirror_for_pose: 全片共用的输入方向，推理后恢复原画面和解剖侧标签
         model_complexity: 0=lite（最快）/ 1=full（默认，平衡）/ 2=heavy（精确但慢）
         min_detection_confidence: 首帧检测阈值；每一帧"重新检测"时用
         min_tracking_confidence: 跟踪帧阈值；首帧检测后续帧使用的追踪阈值
@@ -167,6 +185,7 @@ def estimate_poses(
 
     keypoints_list: list[np.ndarray] = []
     visibility_list: list[np.ndarray] = []
+    world_frames: dict[int, np.ndarray] = {}
 
     try:
         with pose_ctx as pose:
@@ -180,6 +199,14 @@ def estimate_poses(
                     visibility_list.append(np.zeros(NUM_LANDMARKS, dtype=np.float32))
                     continue
 
+                # 仅改变推理输入，回放和下游几何计算仍使用完整画面坐标。
+                width = frame.shape[1]
+                if not 0 <= 2 * side_padding < width:
+                    raise PoseModelError("黑边宽度与推理画幅不符")
+                if side_padding:
+                    frame = frame[:, side_padding : width - side_padding]
+                if mirror_for_pose:
+                    frame = frame[:, ::-1]
                 # MediaPipe 要 RGB；OpenCV 默认 BGR
                 rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
                 rgb.flags.writeable = False  # MediaPipe 要求（性能优化）
@@ -197,6 +224,24 @@ def estimate_poses(
                 landmarks = result.pose_landmarks.landmark
                 kp = np.array([[lm.x, lm.y, lm.z] for lm in landmarks], dtype=np.float32)
                 vis = np.array([lm.visibility for lm in landmarks], dtype=np.float32)
+                if mirror_for_pose:
+                    kp = kp[_MIRROR_INDICES]
+                    kp[:, 0] = 1.0 - kp[:, 0]
+                    vis = vis[_MIRROR_INDICES]
+                if side_padding:
+                    # 相对深度与横坐标都以输入宽度计，只有横坐标需要加回原点偏移。
+                    scale = frame.shape[1] / width
+                    kp[:, 0] = kp[:, 0] * scale + side_padding / width
+                    kp[:, 2] *= scale
+                world = getattr(result, "pose_world_landmarks", None)
+                if world is not None and len(world.landmark) == NUM_LANDMARKS:
+                    world_points = np.array(
+                        [[lm.x, lm.y, lm.z] for lm in world.landmark], dtype=np.float32
+                    )
+                    if mirror_for_pose:
+                        world_points = world_points[_MIRROR_INDICES]
+                        world_points[:, 0] *= -1
+                    world_frames[len(keypoints_list)] = world_points
                 keypoints_list.append(kp)
                 visibility_list.append(vis)
     finally:
@@ -235,7 +280,14 @@ def estimate_poses(
             user_message="视频中未检测到完整人物，请确保全身入镜",
         )
 
+    world_keypoints = None
+    if world_frames:
+        world_keypoints = np.full_like(keypoints, np.nan)
+        for index, points in world_frames.items():
+            world_keypoints[index] = points
+
     return PoseResult(
+        world_keypoints=world_keypoints,
         keypoints=keypoints,
         visibility=visibility,
         valid_mask=valid_mask,

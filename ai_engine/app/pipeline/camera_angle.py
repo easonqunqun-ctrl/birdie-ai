@@ -12,8 +12,7 @@
 
 设计要点
 --------
-- 检测层 PoC 用关键点几何（左/右肩 x 距离 vs 头/髋 z 深度比）；W18 标定后改为
-  小型 CNN（ECS angle 子集喂入）
+- V2 和上传预判用准备窗口内肩髋投影相对躯干的比例，旧入口保留画面肩宽规则
 - `oblique` **仅作中间态**：DB 入库前必经 fallback 转为 face_on / down_the_line
 - offset_deg ∈ [0, 90]；>15° 触发 `analysis_confidence < 0.5`（与 M7-06 联动）
 
@@ -355,27 +354,92 @@ def summarize_pose_address_window(pose, *, max_frames: int = 15) -> _PoseSummary
     )
 
 
+def _detect_setup_angle(
+    pose, setup_window: tuple[int, int], frame_aspect: float | None
+) -> CameraAngleResult | None:
+    """按准备姿势估计机位。偏角用于拍摄提示，不代表标定后的相机旋转角。"""
+    import numpy as np
+
+    from app.pipeline.pose import (
+        LANDMARK_LEFT_HIP,
+        LANDMARK_LEFT_SHOULDER,
+        LANDMARK_RIGHT_HIP,
+        LANDMARK_RIGHT_SHOULDER,
+        MIN_PER_FRAME_CONFIDENCE,
+    )
+
+    if pose is None or not frame_aspect or not math.isfinite(frame_aspect) or frame_aspect <= 0:
+        return None
+    start, end = setup_window
+    window = slice(max(0, start), min(pose.num_frames, end + 1))
+    count = window.stop - window.start
+    if count < 3:
+        return None
+
+    joints = [LANDMARK_LEFT_SHOULDER, LANDMARK_RIGHT_SHOULDER, LANDMARK_LEFT_HIP, LANDMARK_RIGHT_HIP]
+    points = pose.keypoints[window, joints]
+    visibility = pose.visibility[window, joints].min(axis=1)
+    usable = (
+        pose.valid_mask[window]
+        & np.isfinite(points).all(axis=(1, 2))
+        & np.isfinite(visibility)
+        & (visibility >= MIN_PER_FRAME_CONFIDENCE)
+    )
+    # x、z 以画面宽度为单位，y 以高度为单位。统一尺度后再计算投影比例。
+    points = points[usable] * [frame_aspect, 1.0, frame_aspect]
+    shoulders = points[:, 0] - points[:, 1]
+    hips = points[:, 2] - points[:, 3]
+    torso = np.linalg.norm(points[:, :2, :2].mean(axis=1) - points[:, 2:, :2].mean(axis=1), axis=1)
+    # 正侧拍时 x 可重合，保留有深度差的肩髋，排除完全退化的点对。
+    distinct = (
+        (torso > 1e-6)
+        & (np.hypot(shoulders[:, 0], shoulders[:, 2]) > 1e-6)
+        & (np.hypot(hips[:, 0], hips[:, 2]) > 1e-6)
+    )
+    if distinct.sum() < 3:
+        return None
+
+    # 以正面肩宽、髋宽约为躯干长度的 0.8、0.5 倍作为启发式参考。
+    # 每帧独立取绝对宽度，避免镜像或左右标签交换导致相消。
+    widths = np.column_stack((shoulders[distinct, 0], hips[distinct, 0]))
+    ratios = np.abs(widths) / torso[distinct, None] / [0.8, 0.5]
+    projected = np.minimum(ratios, 1.0)
+    # 肩髋方向冲突或躯干严重缩短时，不把该帧作为机位证据。
+    agree = (ratios.max(axis=1) <= 2.0) & (np.abs(projected[:, 0] - projected[:, 1]) <= 0.3)
+    if agree.sum() < 3:
+        return None
+    values = projected[agree].mean(axis=1)
+    projection = float(np.median(values))
+    stable = np.abs(values - projection) <= 0.15
+    confidence = float(visibility[usable][distinct][agree][stable].sum()) / count
+    if confidence < DETECTION_CONFIDENCE_FALLBACK:
+        return None
+
+    # 投影从 0（侧面）连续过渡到 1（正面），两端的提示偏角均为 0。
+    angle = math.degrees(math.atan2(projection, 1.0 - projection))
+    offset = min(angle, 90.0 - angle)
+    detected: DetectedAngleEnum = "oblique"
+    if offset <= OFFSET_HARD_THRESHOLD:
+        detected = "face_on" if angle > 45.0 else "down_the_line"
+    return CameraAngleResult(detected, offset, min(confidence, 1.0), None, False)
+
+
 def infer_camera_angle_from_pose(
     pose,
     *,
     declared_raw: str | None = None,
     use_address_window: bool = False,
+    setup_window: tuple[int, int] | None = None,
+    frame_aspect: float | None = None,
 ) -> CameraAngleResult:
-    """推断机位；``declared_raw`` 为用户选择，用于 mismatch / effective_angle。"""
-    if use_address_window:
-        summary = summarize_pose_address_window(pose)
+    """准备窗口为闭区间，frame_aspect 为转正后的宽/高。未传窗口时兼容旧入口。"""
+    if setup_window is not None:
+        detected = _detect_setup_angle(pose, setup_window, frame_aspect)
     else:
-        summary = summarize_pose_result_for_angle(pose)
-    if summary is None:
-        declared = normalize_camera_angle(declared_raw)
-        return CameraAngleResult(
-            detected_angle="oblique",
-            offset_deg=0.0,
-            confidence=0.0,
-            declared_angle=declared,
-            mismatch=False,
-        )
-    detected = detect_camera_angle(summary)
+        summary = summarize_pose_address_window(pose) if use_address_window else summarize_pose_result_for_angle(pose)
+        detected = detect_camera_angle(summary) if summary is not None else None
+    if detected is None:
+        detected = CameraAngleResult("oblique", 0.0, 0.0, None, False)
     return attach_declared(detected, declared_raw)
 
 

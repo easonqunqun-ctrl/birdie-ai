@@ -64,10 +64,23 @@ describe('drawPosterTimeline', () => {
     expect(res.issuesDrawn).toBe(2)
   })
 
+  it('无可分享诊断时不宣称动作无误', () => {
+    const ctx = createMockCtx()
+    drawPosterTimeline(ctx, { ...baseInput, topIssues: [] })
+    expect(fillTexts(ctx.calls)).toContain('本次分享暂无可展示的问题')
+  })
+
   it('缺分时兜底 --', () => {
     const ctx = createMockCtx()
     const res = drawPosterTimeline(ctx, { ...baseInput, overallScore: null, scoreLevel: null })
     expect(res.scoreText).toBe('--')
     expect(fillTexts(ctx.calls)).toContain('--')
   })
+})
+
+test('低可信海报显示仅供参考', () => {
+  const ctx = createMockCtx()
+  const result = drawPosterTimeline(ctx, { ...baseInput, lowTrust: true })
+  expect(result.levelText).toBe('仅供参考')
+  expect(fillTexts(ctx.calls)).toContain('仅供参考')
 })

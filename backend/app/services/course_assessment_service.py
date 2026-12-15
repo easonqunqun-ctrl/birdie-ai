@@ -41,6 +41,8 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
+from app.services.scoring_narrative import measured_phase_score
+
 # kickoff §3.2 阈值默认值
 DEFAULT_MIN_SCORE = 80
 DEFAULT_MAX_ATTEMPTS_PER_DAY = 3
@@ -217,6 +219,12 @@ def evaluate_attempt(
             ),
         )
 
+    if analysis.score is None and criteria.phase != "overall":
+        raise AssessmentError(
+            ERR_ANALYSIS_INCOMPLETE,
+            "本次未测得考核所需的阶段，请调整机位后重拍。",
+        )
+
     if today_attempts >= criteria.max_attempts_per_day:
         raise AssessmentError(
             ERR_MAX_ATTEMPTS_REACHED,
@@ -270,19 +278,19 @@ def score_from_analysis(
     overall_score: int | None,
     phase_scores: Mapping[str, Any] | None,
     phase: str,
-) -> int:
-    """按 pass_criteria.phase 从分析记录提取分数；缺省回退 overall."""
+) -> int | None:
+    """旧记录缺键沿用综合分，明确标记为缺测的阶段不参与考核。"""
 
     if phase == "overall":
         return int(overall_score or 0)
     if phase_scores and isinstance(phase_scores, Mapping):
-        raw = phase_scores.get(phase)
-        if isinstance(raw, Mapping):
-            nested = raw.get("score")
-            if isinstance(nested, (int, float)):
-                return int(nested)
-        elif isinstance(raw, (int, float)):
-            return int(raw)
+        key = "backswing" if phase == "takeaway" and "backswing" in phase_scores else phase
+        raw = phase_scores.get(key)
+        if isinstance(raw, Mapping) and raw.get("is_measured") is False:
+            return None
+        score = measured_phase_score(raw)
+        if score is not None:
+            return int(score)
     return int(overall_score or 0)
 
 
