@@ -5,6 +5,7 @@ import '../../../core/analysis_options.dart';
 import '../../../core/swing_constants.dart';
 import '../../../data/models/analysis.dart';
 import '../../../data/repositories/analysis_repository.dart';
+import '../../../l10n/l10n.dart';
 import '../../../theme/brand_colors.dart';
 import '../../../theme/dimens.dart';
 import 'report_page.dart';
@@ -171,10 +172,9 @@ class _ComparePageState extends State<ComparePage> {
       );
 
   Widget _phaseRow(String key, num? a, num? b) {
-          final label = kPhaseLabel[key] ?? key;
-    final da = (a ?? 0).toDouble();
-    final db = (b ?? 0).toDouble();
-    final d = (db - da).round();
+    final label = kPhaseLabel[key] ?? key;
+    final d = a == null || b == null ? null : (b - a).round();
+    final missing = context.l10n.phaseNotMeasured;
     return Padding(
       padding: EdgeInsets.only(bottom: rpx(12)),
       child: Row(
@@ -185,16 +185,16 @@ class _ComparePageState extends State<ComparePage> {
                   style: TextStyle(
                       fontSize: rpx(26), color: BrandColors.textSecondary))),
           Expanded(
-              child: Text('${a?.round() ?? '—'} → ${b?.round() ?? '—'}',
+              child: Text('${a?.round() ?? missing} → ${b?.round() ?? missing}',
                   style: TextStyle(
                       fontSize: rpx(28), color: BrandColors.textPrimary))),
-          Text(d == 0 ? '0' : (d > 0 ? '+$d' : '$d'),
+          Text(d == null ? '—' : (d > 0 ? '+$d' : '$d'),
               style: TextStyle(
                   fontSize: rpx(26),
                   fontWeight: FontWeight.w700,
-                  color: d > 0
+                  color: (d ?? 0) > 0
                       ? BrandColors.success
-                      : d < 0
+                      : (d ?? 0) < 0
                           ? BrandColors.error
                           : BrandColors.textTertiary)),
         ],

@@ -288,14 +288,15 @@ class _ReportPageState extends State<ReportPage> {
                       fontSize: rpx(22),
                       height: 1.5,
                       color: BrandColors.textTertiary)),
-              if (r.analysisConfidence != null) ...[
+              if (r.measuredConfidence case final confidence?) ...[
                 SizedBox(height: rpx(24)),
                 TrustBadge(
-                  confidence: r.analysisConfidence,
+                  confidence: confidence,
+                  lowTrust: r.lowTrust,
                   onRetake: _isSample ? null : _shootAgain,
                 ),
               ],
-              if (r.phaseHighlights.isNotEmpty) ...[
+              if (!r.lowTrust && r.phaseHighlights.isNotEmpty) ...[
                 SizedBox(height: rpx(24)),
                 _highlights(r.phaseHighlights),
               ],
@@ -528,7 +529,7 @@ class _ReportPageState extends State<ReportPage> {
   // -------------------- 分级评分卡 --------------------
   Widget _scoreCard(AnalysisReport r) {
     final level = r.scoreLevel ?? scoreLevelFromScore(r.overallScore);
-    final meta = level != null ? kScoreLevelMeta[level] : null;
+    final meta = !r.lowTrust && level != null ? kScoreLevelMeta[level] : null;
     final bg = meta?.color ?? BrandColors.primary;
     final fg = meta?.textColor ?? BrandColors.onPrimary;
     return Container(
@@ -547,7 +548,10 @@ class _ReportPageState extends State<ReportPage> {
                 Text(meta?.emoji ?? '⛳️',
                     style: TextStyle(fontSize: rpx(48))),
                 SizedBox(height: rpx(8)),
-                Text(meta?.label ?? '分析完成',
+                Text(
+                    r.lowTrust
+                        ? context.l10n.scoreRetakeLabel
+                        : meta?.label ?? '分析完成',
                     style: TextStyle(
                         fontSize: rpx(38),
                         fontWeight: FontWeight.w800,
@@ -581,7 +585,7 @@ class _ReportPageState extends State<ReportPage> {
                           color: fg.withValues(alpha: 0.85))),
                 ],
               ),
-              if (r.scoreChange != null && r.scoreChange != 0)
+              if (!r.lowTrust && r.scoreChange != null && r.scoreChange != 0)
                 Text(
                   '${r.scoreChange! > 0 ? '▲' : '▼'} ${r.scoreChange!.abs()}',
                   style: TextStyle(
@@ -589,8 +593,8 @@ class _ReportPageState extends State<ReportPage> {
                       fontWeight: FontWeight.w700,
                       color: fg),
                 ),
-              if (r.scoreChange != null)
-                Text('较最近一次同类型',
+              if (!r.lowTrust && r.scoreChange != null)
+                Text(context.l10n.vsLastSameType,
                     style: TextStyle(
                         fontSize: rpx(20),
                         color: fg.withValues(alpha: 0.7))),
@@ -602,11 +606,30 @@ class _ReportPageState extends State<ReportPage> {
   }
 
   Widget _highlights(List<String> lines) => _noticeCard(
-      '本次亮点', lines, BrandColors.success, BrandColors.accentMintDim);
+      context.l10n.highlightsThisSwing, lines, BrandColors.success,
+      BrandColors.accentMintDim);
 
-  Widget _qualityWarnings(List<String> lines) => _noticeCard(
-      '拍摄提示', lines, BrandColors.warning,
-      BrandColors.warning.withValues(alpha: 0.08));
+  Widget _qualityWarnings(List<String> codes) {
+    final l = context.l10n;
+    final lines = <String>{
+      for (final code in codes)
+        switch (code.trim()) {
+          'low_light' => l.warningLowLight,
+          'camera_shake' => l.warningShake,
+          'partial_occlusion' => l.warningOcclusion,
+          'low_pose_confidence' => l.warningPose,
+          'angle_limited_scoring' => l.warningAngle,
+          'rotation_reading_unreliable' ||
+          'rotation_low_visibility' ||
+          'estimator_disagreement' => l.warningRotation,
+          'top_frame_mismatch' => l.warningTop,
+          'score_low_trust' => l.warningLowTrust,
+          _ => l.warningOther,
+        },
+    };
+    return _noticeCard(l.filmingTips, lines.toList(), BrandColors.warning,
+        BrandColors.warning.withValues(alpha: 0.08));
+  }
 
   Widget _noticeCard(String title, List<String> lines, Color accent, Color bg) =>
       Container(
@@ -661,12 +684,20 @@ class _ReportPageState extends State<ReportPage> {
     final data = entries.isNotEmpty
         ? entries
         : r.phaseScores.entries.toList();
+    final showRadar = data.length >= 3 &&
+        data.every((entry) => entry.value.isMeasured) &&
+        ((r.analysisMode ?? 'full_swing') != 'full_swing' ||
+            data.length == kPhaseOrder.length);
     return _sectionCard(
       title: context.l10n.sixDimScores,
-      hint: context.l10n.tapPhaseToJump,
+      hint: showRadar ? context.l10n.tapPhaseToJump : null,
       child: Column(
         children: [
-          SizedBox(
+          if (!showRadar)
+            Text(context.l10n.partialPhaseNote,
+                style: TextStyle(
+                    fontSize: rpx(24), color: BrandColors.textSecondary)),
+          if (showRadar) SizedBox(
             height: rpx(480),
             child: RadarChart(
               RadarChartData(
@@ -693,7 +724,7 @@ class _ReportPageState extends State<ReportPage> {
                     entryRadius: 3,
                     dataEntries: [
                       for (final e in data)
-                        RadarEntry(value: e.value.score.toDouble()),
+                        RadarEntry(value: e.value.score!.toDouble()),
                     ],
                   ),
                 ],
@@ -746,11 +777,13 @@ class _ReportPageState extends State<ReportPage> {
                       style: TextStyle(
                           fontSize: rpx(20), color: BrandColors.error)),
                 ),
-              Text('${ps.score}',
+              Text(ps.score?.toString() ?? context.l10n.phaseNotMeasured,
                   style: TextStyle(
-                      fontSize: rpx(32),
+                      fontSize: rpx(ps.isMeasured ? 32 : 24),
                       fontWeight: FontWeight.w700,
-                      color: BrandColors.textPrimary)),
+                      color: ps.isMeasured
+                          ? BrandColors.textPrimary
+                          : BrandColors.textSecondary)),
             ],
           ),
         ),
@@ -766,23 +799,31 @@ class _ReportPageState extends State<ReportPage> {
           (order[a.severity] ?? 9).compareTo(order[b.severity] ?? 9));
     final hidden =
         r.issues.where((i) => i.confidenceTier == 'hidden').toList();
-    final primary = confident.isNotEmpty ? confident.first : null;
+    final primary = !_isSample && !r.lowTrust && confident.isNotEmpty
+        ? confident.first
+        : null;
     final rest =
         primary == null ? confident : confident.where((i) => i != primary).toList();
 
     return [
-      if (primary != null && !_isSample) ...[
+      if (primary != null) ...[
         SizedBox(height: rpx(32)),
         _primaryFocus(r, primary),
       ],
       SizedBox(height: rpx(32)),
       _sectionCard(
-        title: primary != null ? '其他问题' : '问题诊断',
+        title: primary != null
+            ? context.l10n.otherIssues
+            : context.l10n.issueDiagnosis,
         hint: '共 ${confident.length} 项',
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            if (confident.isEmpty && hidden.isEmpty)
+            if (confident.isEmpty && (r.lowTrust || hidden.isNotEmpty))
+              Text(context.l10n.issueRetakeHint,
+                  style: TextStyle(
+                      fontSize: rpx(26), color: BrandColors.textSecondary))
+            else if (confident.isEmpty)
               Text(
                 (r.overallScore ?? 100) < 65
                     ? '综合分偏低，但未命中典型错误模式，参考下方训练建议或问 AI 教练。'
@@ -806,12 +847,9 @@ class _ReportPageState extends State<ReportPage> {
   }
 
   Widget _primaryFocus(AnalysisReport r, AnalysisIssue issue) {
-    final rec = r.recommendations.isEmpty
-        ? null
-        : r.recommendations.firstWhere(
-            (x) => x.targetIssue == issue.type,
-            orElse: () => r.recommendations.first,
-          );
+    final rec = r.actionableRecommendations
+        .where((item) => item.targetIssue == issue.type)
+        .firstOrNull;
     final drill = rec != null ? getDrillDetail(rec.drillId) : null;
     return Container(
       width: double.infinity,
@@ -1018,12 +1056,13 @@ class _ReportPageState extends State<ReportPage> {
 
   // -------------------- 训练建议 --------------------
   List<Widget> _recommendationsSection(AnalysisReport r) {
-    if (r.recommendations.isEmpty) return [];
+    final recommendations = r.actionableRecommendations;
+    if (recommendations.isEmpty) return [];
     return [
       SizedBox(height: rpx(32)),
       _sectionCard(
         title: '训练建议',
-        hint: '共 ${r.recommendations.length} 个动作',
+        hint: '共 ${recommendations.length} 个动作',
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -1046,7 +1085,7 @@ class _ReportPageState extends State<ReportPage> {
                       fontSize: rpx(22), color: BrandColors.textTertiary)),
               SizedBox(height: rpx(16)),
             ],
-            ...r.recommendations.map((rec) => _drillCard(getDrillDetail(rec.drillId))),
+            ...recommendations.map((rec) => _drillCard(getDrillDetail(rec.drillId))),
           ],
         ),
       ),
@@ -1239,16 +1278,21 @@ class _ReportPageState extends State<ReportPage> {
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                Text(title,
-                    style: TextStyle(
-                        fontSize: rpx(34),
-                        fontWeight: FontWeight.w700,
-                        color: BrandColors.textPrimary)),
-                if (hint != null)
-                  Text(hint,
+                Flexible(
+                  child: Text(title,
                       style: TextStyle(
-                          fontSize: rpx(24),
-                          color: BrandColors.textTertiary)),
+                          fontSize: rpx(34),
+                          fontWeight: FontWeight.w700,
+                          color: BrandColors.textPrimary)),
+                ),
+                if (hint != null)
+                  Flexible(
+                    child: Text(hint,
+                        textAlign: TextAlign.end,
+                        style: TextStyle(
+                            fontSize: rpx(24),
+                            color: BrandColors.textTertiary)),
+                  ),
               ],
             ),
             SizedBox(height: rpx(20)),

@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../core/trust_label.dart';
+import '../l10n/l10n.dart';
 import '../theme/brand_colors.dart';
 import '../theme/dimens.dart';
 
@@ -10,16 +11,23 @@ class TrustBadge extends StatelessWidget {
     super.key,
     required this.confidence,
     this.onRetake,
+    this.lowTrust = false,
   });
 
-  final num? confidence;
+  final num confidence;
+  final bool lowTrust;
   final VoidCallback? onRetake;
 
   @override
   Widget build(BuildContext context) {
-    final tier = resolveTrustTier(confidence);
-    final copy = trustTierCopy(tier);
-    final pct = '${((confidence ?? 1.0) * 100).round()}%';
+    final rawTier = resolveTrustTier(confidence);
+    final tier = lowTrust ? TrustTier.low : rawTier;
+    final l = context.l10n;
+    final (title, hint) = switch (tier) {
+      TrustTier.high => (l.trustHighLabel, l.trustHighHint),
+      TrustTier.medium => (l.trustMediumLabel, l.trustMediumHint),
+      TrustTier.low => (l.trustLowLabel, l.trustLowHint),
+    };
     final (bg, border, fg) = switch (tier) {
       TrustTier.high => (
           BrandColors.accentMintDim,
@@ -52,21 +60,22 @@ class TrustBadge extends StatelessWidget {
           Row(
             children: [
               Expanded(
-                child: Text(copy.title,
+                child: Text(title,
                     style: TextStyle(
                         fontSize: rpx(30),
                         fontWeight: FontWeight.w700,
                         color: fg)),
               ),
-              Text(pct,
-                  style: TextStyle(
-                      fontSize: rpx(28),
-                      fontWeight: FontWeight.w700,
-                      color: fg)),
+              if (tier == rawTier)
+                Text('${(confidence * 100).round()}%',
+                    style: TextStyle(
+                        fontSize: rpx(28),
+                        fontWeight: FontWeight.w700,
+                        color: fg)),
             ],
           ),
           SizedBox(height: rpx(10)),
-          Text(copy.hint,
+          Text(hint,
               style: TextStyle(
                   fontSize: rpx(24),
                   height: 1.45,
@@ -81,7 +90,7 @@ class TrustBadge extends StatelessWidget {
                   foregroundColor: fg,
                   side: BorderSide(color: fg),
                 ),
-                child: const Text('立即重拍一段'),
+                child: Text(l.waitingReshoot),
               ),
             ),
           ],

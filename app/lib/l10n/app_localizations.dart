@@ -1862,6 +1862,120 @@ abstract class AppLocalizations {
   /// **'拍摄提示'**
   String get filmingTips;
 
+  /// No description provided for @phaseNotMeasured.
+  ///
+  /// In zh, this message translates to:
+  /// **'未测得'**
+  String get phaseNotMeasured;
+
+  /// No description provided for @partialPhaseNote.
+  ///
+  /// In zh, this message translates to:
+  /// **'仅测得的阶段计入总分。点击任一阶段仍可回看动作。'**
+  String get partialPhaseNote;
+
+  /// No description provided for @scoreRetakeLabel.
+  ///
+  /// In zh, this message translates to:
+  /// **'建议重拍'**
+  String get scoreRetakeLabel;
+
+  /// No description provided for @issueRetakeHint.
+  ///
+  /// In zh, this message translates to:
+  /// **'暂时无法确认需要改进的动作。请在光线充足处固定机位，拍下全身和完整挥杆。'**
+  String get issueRetakeHint;
+
+  /// No description provided for @trustHighLabel.
+  ///
+  /// In zh, this message translates to:
+  /// **'AI 高可信'**
+  String get trustHighLabel;
+
+  /// No description provided for @trustHighHint.
+  ///
+  /// In zh, this message translates to:
+  /// **'画面清晰，动作追踪稳定。'**
+  String get trustHighHint;
+
+  /// No description provided for @trustMediumLabel.
+  ///
+  /// In zh, this message translates to:
+  /// **'AI 中等可信，可供参考'**
+  String get trustMediumLabel;
+
+  /// No description provided for @trustMediumHint.
+  ///
+  /// In zh, this message translates to:
+  /// **'部分动作不够清晰，建议调整光线或机位后再拍一次。'**
+  String get trustMediumHint;
+
+  /// No description provided for @trustLowLabel.
+  ///
+  /// In zh, this message translates to:
+  /// **'AI 难以做出可靠分析'**
+  String get trustLowLabel;
+
+  /// No description provided for @trustLowHint.
+  ///
+  /// In zh, this message translates to:
+  /// **'画面或机位影响了动作识别，建议重拍后再分析。'**
+  String get trustLowHint;
+
+  /// No description provided for @warningLowLight.
+  ///
+  /// In zh, this message translates to:
+  /// **'光线偏暗。请在明亮处拍摄，避免逆光。'**
+  String get warningLowLight;
+
+  /// No description provided for @warningShake.
+  ///
+  /// In zh, this message translates to:
+  /// **'画面抖动影响追踪。请固定手机或使用三脚架。'**
+  String get warningShake;
+
+  /// No description provided for @warningOcclusion.
+  ///
+  /// In zh, this message translates to:
+  /// **'部分动作被遮挡。请保持全身入镜，避开球包和行人。'**
+  String get warningOcclusion;
+
+  /// No description provided for @warningPose.
+  ///
+  /// In zh, this message translates to:
+  /// **'身体关键点追踪不稳定。请换到背景简洁、光线充足的位置重拍。'**
+  String get warningPose;
+
+  /// No description provided for @warningAngle.
+  ///
+  /// In zh, this message translates to:
+  /// **'当前机位看不清部分动作，评分只采用可测的指标。'**
+  String get warningAngle;
+
+  /// No description provided for @warningRotation.
+  ///
+  /// In zh, this message translates to:
+  /// **'肩髋转动的读数不够稳定。建议从正面拍摄，保持全身入镜。'**
+  String get warningRotation;
+
+  /// No description provided for @warningTop.
+  ///
+  /// In zh, this message translates to:
+  /// **'转肩最多的时刻与上杆顶点不一致。可回看顶点附近的动作，必要时正面重拍。'**
+  String get warningTop;
+
+  /// No description provided for @warningLowTrust.
+  ///
+  /// In zh, this message translates to:
+  /// **'可测动作偏少或追踪不稳，分数仅供参考。请固定机位重拍后再比较。'**
+  String get warningLowTrust;
+
+  /// No description provided for @warningOther.
+  ///
+  /// In zh, this message translates to:
+  /// **'拍摄条件可能影响分析。请固定机位，确保动作完整入镜。'**
+  String get warningOther;
+
   /// No description provided for @sixDimScores.
   ///
   /// In zh, this message translates to:

@@ -10,6 +10,7 @@ import '../../../core/pro_compare_radar.dart';
 import '../../../data/models/analysis.dart';
 import '../../../data/models/content.dart';
 import '../../../data/repositories/content_repository.dart';
+import '../../../l10n/l10n.dart';
 import '../../../theme/brand_colors.dart';
 import '../../../theme/dimens.dart';
 import '../analysis_controller.dart';
@@ -491,7 +492,8 @@ class _ProComparePageState extends State<ProComparePage> {
                   style: TextStyle(
                       fontSize: rpx(26), color: BrandColors.textPrimary))),
           Expanded(
-              child: Text('${row.userScore?.round() ?? '—'}',
+              child: Text(
+                  row.userScore?.round().toString() ?? context.l10n.phaseNotMeasured,
                   textAlign: TextAlign.center,
                   style: TextStyle(
                       fontSize: rpx(26), color: BrandColors.textPrimary))),

@@ -931,6 +931,63 @@ class AppLocalizationsZh extends AppLocalizations {
   String get filmingTips => '拍摄提示';
 
   @override
+  String get phaseNotMeasured => '未测得';
+
+  @override
+  String get partialPhaseNote => '仅测得的阶段计入总分。点击任一阶段仍可回看动作。';
+
+  @override
+  String get scoreRetakeLabel => '建议重拍';
+
+  @override
+  String get issueRetakeHint => '暂时无法确认需要改进的动作。请在光线充足处固定机位，拍下全身和完整挥杆。';
+
+  @override
+  String get trustHighLabel => 'AI 高可信';
+
+  @override
+  String get trustHighHint => '画面清晰，动作追踪稳定。';
+
+  @override
+  String get trustMediumLabel => 'AI 中等可信，可供参考';
+
+  @override
+  String get trustMediumHint => '部分动作不够清晰，建议调整光线或机位后再拍一次。';
+
+  @override
+  String get trustLowLabel => 'AI 难以做出可靠分析';
+
+  @override
+  String get trustLowHint => '画面或机位影响了动作识别，建议重拍后再分析。';
+
+  @override
+  String get warningLowLight => '光线偏暗。请在明亮处拍摄，避免逆光。';
+
+  @override
+  String get warningShake => '画面抖动影响追踪。请固定手机或使用三脚架。';
+
+  @override
+  String get warningOcclusion => '部分动作被遮挡。请保持全身入镜，避开球包和行人。';
+
+  @override
+  String get warningPose => '身体关键点追踪不稳定。请换到背景简洁、光线充足的位置重拍。';
+
+  @override
+  String get warningAngle => '当前机位看不清部分动作，评分只采用可测的指标。';
+
+  @override
+  String get warningRotation => '肩髋转动的读数不够稳定。建议从正面拍摄，保持全身入镜。';
+
+  @override
+  String get warningTop => '转肩最多的时刻与上杆顶点不一致。可回看顶点附近的动作，必要时正面重拍。';
+
+  @override
+  String get warningLowTrust => '可测动作偏少或追踪不稳，分数仅供参考。请固定机位重拍后再比较。';
+
+  @override
+  String get warningOther => '拍摄条件可能影响分析。请固定机位，确保动作完整入镜。';
+
+  @override
   String get sixDimScores => '六维评分';
 
   @override

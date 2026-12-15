@@ -51,13 +51,15 @@ bool proScoresAreReferenceOnly(ProSwingClip clip) {
 
 List<({String key, String label, double score})> buildUserRadarAxes(
     AnalysisReport report) {
-  if (report.phaseScores.isEmpty) return const [];
+  if (kPhaseOrder.any((key) => report.phaseScores[key]?.score == null)) {
+    return const [];
+  }
   return [
     for (final key in kPhaseOrder)
       (
         key: key,
         label: kPhaseLabel[key] ?? key,
-        score: (report.phaseScores[key]?.score ?? 0).toDouble(),
+        score: report.phaseScores[key]!.score!.toDouble(),
       ),
   ];
 }
@@ -67,12 +69,13 @@ List<({String key, String label, double score})> buildProRadarAxes(
   List<({String key, String label, double score})> userAxes,
 ) {
   final phaseScores = deriveProPhaseScores(clip);
+  if (userAxes.any((axis) => phaseScores[axis.key] == null)) return const [];
   return [
     for (final axis in userAxes)
       (
         key: axis.key,
         label: axis.label,
-        score: (phaseScores[axis.key] ?? 0).toDouble(),
+        score: phaseScores[axis.key]!.toDouble(),
       ),
   ];
 }

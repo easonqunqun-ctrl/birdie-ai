@@ -969,6 +969,77 @@ class AppLocalizationsEn extends AppLocalizations {
   String get filmingTips => 'Filming tips';
 
   @override
+  String get phaseNotMeasured => 'Not measured';
+
+  @override
+  String get partialPhaseNote =>
+      'Only measured phases count toward your score. Tap any phase to replay it.';
+
+  @override
+  String get scoreRetakeLabel => 'Retake suggested';
+
+  @override
+  String get issueRetakeHint =>
+      'We couldn’t identify a clear issue. Keep the camera steady in good light and film your whole body through the swing.';
+
+  @override
+  String get trustHighLabel => 'High confidence';
+
+  @override
+  String get trustHighHint =>
+      'The view was clear and movement tracking was steady.';
+
+  @override
+  String get trustMediumLabel => 'Moderate confidence';
+
+  @override
+  String get trustMediumHint =>
+      'Some movements were hard to see. Try better lighting or a different camera angle.';
+
+  @override
+  String get trustLowLabel => 'Low confidence';
+
+  @override
+  String get trustLowHint =>
+      'The camera angle or image quality made tracking difficult. Please film another swing.';
+
+  @override
+  String get warningLowLight =>
+      'The video is dark. Film in bright light and avoid backlighting.';
+
+  @override
+  String get warningShake =>
+      'Camera shake affected tracking. Secure your phone or use a tripod.';
+
+  @override
+  String get warningOcclusion =>
+      'Part of your swing was obscured. Keep your whole body visible and clear of obstructions.';
+
+  @override
+  String get warningPose =>
+      'Body tracking was unstable. Film in good light against a plain background.';
+
+  @override
+  String get warningAngle =>
+      'This angle obscured some movements. Only measurable features counted toward your score.';
+
+  @override
+  String get warningRotation =>
+      'Shoulder and hip turn were hard to measure. Try a full-body, face-on view.';
+
+  @override
+  String get warningTop =>
+      'Your shoulder turn peaked at a different time from the top of your backswing. Review that part of the clip or film again from the front.';
+
+  @override
+  String get warningLowTrust =>
+      'Too little of the swing was clear for a reliable score. Film again with a steady camera before comparing scores.';
+
+  @override
+  String get warningOther =>
+      'Filming conditions may have affected the analysis. Keep the camera steady and the entire swing in view.';
+
+  @override
   String get sixDimScores => 'Six-dimension scores';
 
   @override

@@ -1,5 +1,7 @@
 // 挥杆分析 DTO：对照 client/src/types/analysis.ts，与 backend schemas/analysis.py 对齐。
 
+import '../../core/trust_label.dart';
+
 class UploadToken {
   final String uploadId;
   final String uploadUrl;
@@ -98,14 +100,21 @@ class AnalysisStatusInfo {
 }
 
 class PhaseScore {
-  final num score;
+  // Discard the wire-format placeholder so comparisons cannot count it.
+  final num? score;
   final String label;
   final bool isWeakest;
-  const PhaseScore(
-      {required this.score, required this.label, this.isWeakest = false});
+
+  const PhaseScore({
+    required this.score,
+    required this.label,
+    bool isWeakest = false,
+  }) : isWeakest = score != null && isWeakest;
+
+  bool get isMeasured => score != null;
 
   factory PhaseScore.fromJson(Map<String, dynamic> j) => PhaseScore(
-        score: (j['score'] as num?) ?? 0,
+        score: j['is_measured'] == false ? null : j['score'] as num?,
         label: j['label']?.toString() ?? '',
         isWeakest: j['is_weakest'] == true,
       );
@@ -185,6 +194,7 @@ class AnalysisReport {
   final List<AnalysisIssue> issues;
   final List<AnalysisRecommendation> recommendations;
   final List<String> qualityWarnings;
+  final String engineVersion;
   final num? analysisConfidence;
   final List<String> phaseHighlights;
   final String? createdAt;
@@ -208,11 +218,36 @@ class AnalysisReport {
     this.issues = const [],
     this.recommendations = const [],
     this.qualityWarnings = const [],
+    this.engineVersion = 'v1',
     this.analysisConfidence,
     this.phaseHighlights = const [],
     this.createdAt,
     this.analyzedAt,
   });
+
+  // V1 uses an unmeasured 1.0 for wire compatibility.
+  num? get measuredConfidence => engineVersion == 'v2' ? analysisConfidence : null;
+
+  bool get lowTrust =>
+      qualityWarnings.contains('score_low_trust') ||
+      shouldRecommendRetake(measuredConfidence);
+
+  List<AnalysisRecommendation> get actionableRecommendations {
+    final hiddenTypes = issues
+        .where((issue) => issue.confidenceTier == 'hidden')
+        .map((issue) => issue.type)
+        .toSet();
+    if (issues.isNotEmpty && issues.every((i) => i.confidenceTier == 'hidden')) {
+      return const [];
+    }
+    return recommendations.where((rec) {
+      final target = rec.targetIssue;
+      if (target != null && target.startsWith('weak_')) {
+        return !lowTrust && phaseScores[target.substring(5)]?.isMeasured == true;
+      }
+      return !hiddenTypes.contains(target);
+    }).toList();
+  }
 
   factory AnalysisReport.fromJson(Map<String, dynamic> j) => AnalysisReport(
         id: j['id']?.toString() ?? '',
@@ -250,6 +285,7 @@ class AnalysisReport {
                 ?.map((e) => e.toString())
                 .toList() ??
             const [],
+        engineVersion: j['engine_version'] as String? ?? 'v1',
         analysisConfidence: j['analysis_confidence'] as num?,
         phaseHighlights: (j['phase_highlights'] as List?)
                 ?.map((e) => e.toString())
