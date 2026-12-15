@@ -3,8 +3,7 @@
 验证当 settings.QUOTA_MODE 切到 `unlimited` 时：
   1. 新建免费用户的分析 / 对话配额记录 total = -1
   2. /users/me 返回 analysis_remaining / chat_remaining_today / *_total 都 = -1
-  3. consume / check 在已存在 quota.total>=0 的旧用户身上仍按旧记录扣减
-     （unlimited 仅影响"新建"时的 total；不主动改写既存记录，避免破坏会员逻辑）
+  3. 既有 strict 配额在 unlimited 下对外显示 -1，切回 strict 后仍保留原额度
   4. 切回 strict 后新用户回到 3 / 5 默认值
 """
 
@@ -90,10 +89,7 @@ async def test_unlimited_does_not_overwrite_existing_strict_quota(
     auth_headers: dict[str, str],
     monkeypatch: pytest.MonkeyPatch,
 ):
-    """先在 strict 下创出 total=3 的记录，再切到 unlimited——
-    既存记录不会被自动改写（设计取舍：避免引入"配额迁移"逻辑），
-    新逻辑只对"还没建过当月/当日记录的用户"生效。
-    """
+    """全局不限次即时生效，切回 strict 后仍能读到原月度和日度配额。"""
     monkeypatch.setattr(settings, "QUOTA_MODE", "strict")
     # strict 模式：先初始化记录
     me1 = (await client.get("/v1/users/me", headers=auth_headers)).json()["data"]
@@ -102,9 +98,13 @@ async def test_unlimited_does_not_overwrite_existing_strict_quota(
     # 切 unlimited
     monkeypatch.setattr(settings, "QUOTA_MODE", "unlimited")
     me2 = (await client.get("/v1/users/me", headers=auth_headers)).json()["data"]
-    # 既有记录 total=3 没动，所以 remaining 仍是 3（不是 -1）
-    # 这是 W8-T3 已知约束：内测期请确保部署时初始化的是空库
-    assert me2["quota"]["analysis_remaining"] == 3
+    assert me2["quota"]["analysis_remaining"] == -1
+    assert me2["quota"]["chat_remaining_today"] == -1
+
+    monkeypatch.setattr(settings, "QUOTA_MODE", "strict")
+    me3 = (await client.get("/v1/users/me", headers=auth_headers)).json()["data"]
+    assert me3["quota"]["analysis_remaining"] == 3
+    assert me3["quota"]["chat_remaining_today"] == 5
 
 
 @pytest.mark.asyncio

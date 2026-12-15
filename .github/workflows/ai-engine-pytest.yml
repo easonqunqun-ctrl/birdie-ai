@@ -38,10 +38,13 @@ jobs:
         run: uv python install 3.11
 
       - name: Sync dependencies
-        run: uv sync --group dev
+        run: |
+          # 清华镜像的 MediaPipe Linux wheel 返回 404。仅在 CI 切换下载地址，保留锁定版本和哈希。
+          sed -i 's|https://pypi\.tuna\.tsinghua\.edu\.cn/packages/|https://files.pythonhosted.org/packages/|g' uv.lock
+          uv sync --frozen --group dev --python 3.11
 
       - name: Generate synthetic test videos
         run: bash tests/fixtures/generate_synthetic.sh
 
       - name: Full pytest suite
-        run: uv run pytest -q --tb=short
+        run: uv run --no-sync pytest -q --tb=short

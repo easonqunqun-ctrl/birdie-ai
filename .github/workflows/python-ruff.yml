@@ -22,6 +22,5 @@ jobs:
 
       - name: AI engine ruff
         working-directory: ai_engine
-        run: |
-          uv sync --frozen --group dev
-          uv run ruff check app/
+        # 静态检查只需要开发工具，跳过 MediaPipe 等视觉运行时依赖。
+        run: uv run --frozen --only-group dev ruff check app/

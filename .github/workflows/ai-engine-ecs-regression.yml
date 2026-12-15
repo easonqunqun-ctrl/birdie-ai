@@ -29,10 +29,13 @@ jobs:
         run: uv python install 3.11
 
       - name: Sync dependencies
-        run: uv sync --group dev
+        run: |
+          # 清华镜像的 MediaPipe Linux wheel 返回 404。仅在 CI 切换下载地址，保留锁定版本和哈希。
+          sed -i 's|https://pypi\.tuna\.tsinghua\.edu\.cn/packages/|https://files.pythonhosted.org/packages/|g' uv.lock
+          uv sync --frozen --group dev --python 3.11
 
       - name: ECS v1 regression tests
-        run: uv run pytest tests/test_ecs_regression.py tests/test_skeleton_fps.py tests/test_calibration.py -v --tb=short
+        run: uv run --no-sync pytest tests/test_ecs_regression.py tests/test_skeleton_fps.py tests/test_calibration.py -v --tb=short
 
       - name: Ruff (ecs + pipeline lazy imports)
-        run: uv run ruff check app/ecs/ app/pipeline/__init__.py app/pipeline/visualize.py tests/test_ecs_regression.py tests/test_skeleton_fps.py tests/test_calibration.py tests/ecs/
+        run: uv run --no-sync ruff check app/ecs/ app/pipeline/__init__.py app/pipeline/visualize.py tests/test_ecs_regression.py tests/test_skeleton_fps.py tests/test_calibration.py tests/ecs/

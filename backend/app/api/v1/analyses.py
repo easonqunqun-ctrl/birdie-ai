@@ -22,14 +22,14 @@ from app.schemas.analysis import (
     ClubType,
     CreateAnalysisRequest,
     CreateAnalysisResponse,
-    ShareCardResponse,
     DetectSwingsResponse,
+    ShareCardResponse,
     UploadTokenRequest,
     UploadTokenResponse,
 )
 from app.schemas.base import APIResponse, ok
 from app.schemas.coach_annotation import CoachAnnotationClipRefRead
-from app.schemas.pro_library import ProMatchItemRead, ProMatchResultRead, ProPlayerRead, ProSwingClipRead
+from app.schemas.pro_library import ProMatchItemRead, ProMatchResultRead, ProPlayerRead
 from app.services import analysis_service, coach_annotation_service, pro_library_service, pro_match_service
 from app.services.analysis_service import FREE_HISTORY_VISIBLE_LIMIT, _load_owned
 from app.services.sample_fixture import build_sample_report

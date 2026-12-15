@@ -14,7 +14,7 @@ from app.models.coach import AnalysisAnnotation
 from app.models.pro_library import ProPlayer, ProSwingClip
 from app.models.user import User
 from app.schemas.coach_annotation import CoachAnnotationClipRefRead, CoachAnnotationCreate
-from app.schemas.pro_library import ProPlayerRead, ProSwingClipRead
+from app.schemas.pro_library import ProPlayerRead
 from app.services import pro_library_service
 from app.services.coach_course_service import assert_coach_course_author, coach_course_user_ids
 from app.services.coach_student_service import require_active_relation

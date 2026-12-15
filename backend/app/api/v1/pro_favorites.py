@@ -15,7 +15,6 @@ from app.schemas.pro_library import (
     ProFavoriteCreate,
     ProFavoriteItemRead,
     ProPlayerRead,
-    ProSwingClipRead,
     ProTryItResponse,
 )
 from app.services import pro_favorites_service as fav_svc

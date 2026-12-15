@@ -8,7 +8,7 @@ import {
 describe('promoFree', () => {
   beforeEach(() => {
     jest.useFakeTimers()
-    jest.setSystemTime(new Date('2026-06-20T12:00:00+08:00'))
+    jest.setSystemTime(new Date(2026, 5, 20, 12))
   })
 
   afterEach(() => {
@@ -20,7 +20,10 @@ describe('promoFree', () => {
   })
 
   it('isPromoFreeUntilActive after end date', () => {
-    jest.setSystemTime(new Date('2026-07-31T00:00:01+08:00'))
+    // 这里和客户端一样按设备本地日历计算，覆盖到期日最后一毫秒和次日零点。
+    jest.setSystemTime(new Date(2026, 6, 30, 23, 59, 59, 999))
+    expect(isPromoFreeUntilActive('2026-07-30')).toBe(true)
+    jest.setSystemTime(new Date(2026, 6, 31))
     expect(isPromoFreeUntilActive('2026-07-30')).toBe(false)
   })
 

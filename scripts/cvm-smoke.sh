@@ -25,8 +25,11 @@ echo "  CVM smoke  DOMAIN=$DOMAIN"
 echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 
 run_curl() {
-  # shellcheck disable=SC2086
-  curl -sfS "${CURL_EXTRA:-}" --connect-timeout 8 --max-time 25 "$@"
+  local -a extra=()
+  if [[ -n "${CURL_EXTRA:-}" ]]; then
+    read -r -a extra <<< "$CURL_EXTRA"
+  fi
+  curl -sfS ${extra[@]+"${extra[@]}"} --connect-timeout 8 --max-time 25 "$@"
 }
 
 echo "→ GET $BASE$HEALTH_PATH"
@@ -49,14 +52,17 @@ if isinstance(items, list):
 else:
     print("  ⚠ 未读到 data.items（仍视为 HTTP 成功）")
 '
+fi
 
 if [[ -n "${LOGIN_CODE:-}" ]]; then
   echo "→ POST /v1/auth/wechat-login"
   body="$(python3 -c "import json,os; print(json.dumps({'code': os.environ.get('LOGIN_CODE','')}))")"
   run_curl -H 'Content-Type: application/json' -H 'Accept: application/json' \
-    -X POST -d "$body" "$BASE/v1/auth/wechat-login" | head -c 200
-  echo
-  echo "✓ 登录请求已送达（核对返回 code/message）"
+    -X POST -d "$body" "$BASE/v1/auth/wechat-login" | python3 -c '
+import json, sys
+result = json.load(sys.stdin)
+print("  登录响应 code =", result.get("code"))
+'
 fi
 
 echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"

@@ -39,6 +39,7 @@ from app.schemas.pro_library import (
     ProClipAnnotationCreate,
     ProPlayerCreate,
     ProSwingClipCreate,
+    ProSwingClipRead,
     ProTopicCreate,
 )
 
@@ -606,7 +607,6 @@ async def seed_initial_weekly_topic(db: AsyncSession) -> ProTopic | None:
 def pro_swing_clip_to_read(clip: ProSwingClip) -> ProSwingClipRead:
     """读端点返回：MinIO 直链改写为 ``/v1/assets/video/`` 同源代理（小程序可播）."""
 
-    from app.schemas.pro_library import ProSwingClipRead
     from app.services.analysis_service import to_proxy_image_url, to_proxy_video_url
 
     read = ProSwingClipRead.model_validate(clip)
